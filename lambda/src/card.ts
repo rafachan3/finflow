@@ -1,0 +1,81 @@
+import {
+  type CheckResult,
+  type Extraction,
+  isValidIsoDate,
+  lighterModelNotice,
+  positionLabel,
+  topicName,
+} from "./extraction.js";
+import { esc } from "./telegram.js";
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** `Nov 24`, with the year when it is not the caller's; built from the ISO parts so no timezone can shift the day. */
+function shortDate(date: string, today: string): string {
+  if (!isValidIsoDate(date)) return "no date";
+  const [year, month, day] = date.split("-");
+  const label = `${MONTHS[Number(month) - 1]} ${Number(day)}`;
+  return year === today.slice(0, 4) ? label : `${label}, ${year}`;
+}
+
+function detailsLine(e: Extraction, today: string, series?: { name: string }): string {
+  const parts = [
+    e.type.charAt(0).toUpperCase() + e.type.slice(1),
+    shortDate(e.date, today),
+    e.venue,
+    e.channel ? `via ${e.channel}` : null,
+    e.type === "expense" && e.funded_by
+      ? e.funded_by === "self" ? "paid by you" : `paid by ${e.funded_by}`
+      : null,
+    e.income_source ? `from ${e.income_source}` : null,
+    e.from_account || e.to_account
+      ? `${e.from_account ?? "chequing"} → ${e.to_account ?? "chequing"}`
+      : null,
+    series ? `recurring: ${series.name}` : e.is_recurring ? "recurring: not tracked yet" : "not recurring",
+  ];
+  return `<p>${esc(parts.filter(Boolean).join(" · "))}</p>`;
+}
+
+function itemRow(item: Extraction["items"][number]): string {
+  const under = [
+    item.tags?.length ? `🏷 ${esc(item.tags.join(", "))}` : "",
+    item.note ? `📝 <i>${esc(item.note)}</i>` : "",
+    item.bucket_why ? `<i>${esc(item.bucket_why)}</i>` : "",
+  ].filter(Boolean);
+  const name = [`<b>${esc(item.description)}</b>`, ...under].join("<br/>");
+  const category = esc(item.item_type ? `${item.subcategory} › ${item.item_type}` : item.subcategory);
+  return `<tr><td>${name}</td><td>${esc(item.amount)}</td><td>${category}</td><td>${esc(item.bucket)}</td></tr>`;
+}
+
+/** A purchase as the rich card's HTML (Telegram's h3/p/b/i/br/table set). It does not truncate: a card Telegram refuses falls back to the plain one. */
+export function formatCard(
+  e: Extraction,
+  checks: CheckResult,
+  today: string,
+  position?: { index: number; count: number },
+  hint?: string,
+  series?: { name: string; note: string | null },
+): string {
+  const out = [`<h3>${esc(topicName(e) + positionLabel(position))}</h3>`, detailsLine(e, today, series)];
+  if (e.merchant && e.description !== e.merchant) out.push(`<p>${esc(e.description)}</p>`);
+  if (series?.note) out.push(`<p>${esc(series.note)}</p>`);
+  if (e.tags.length) out.push(`<p>🏷 ${esc(e.tags.join(", "))}</p>`);
+  if (e.notes) out.push(`<p>📝 <i>${esc(e.notes)}</i></p>`);
+  if (e.items.length) {
+    out.push(
+      `<table><tr><th>Item</th><th>$</th><th>Category</th><th>Bucket</th></tr>${e.items.map(itemRow).join("")}</table>`,
+    );
+  }
+  if (checks.ok) {
+    const sum = e.items.length
+      ? `${e.items.map((i) => i.amount).join(" + ")} = ${e.amount} · ✓ categories · ✓ buckets`
+      : "checks passed";
+    out.push(`<p>${esc(`✓ ${sum}`)}</p>`);
+  }
+  for (const w of checks.warnings) out.push(`<p>${esc(`! ${w}`)}</p>`);
+  if (hint) out.push(`<p>${esc(`💡 ${hint}`)}</p>`);
+  const lighter = lighterModelNotice(e);
+  if (lighter) out.push(`<p>${esc(lighter)}</p>`);
+  for (const err of checks.errors) out.push(`<p>${esc(`✗ ${err}`)}</p>`);
+  return out.join("");
+}
