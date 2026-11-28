@@ -177,7 +177,7 @@ describe("correcting a card with Edit", () => {
     expect(gemini.calls).toHaveLength(callsBefore);
     expect((await ledger.ingestions())[0].status).toBe("pending");
     expect(chat.last().text.split("\n")[0]).toBe(header);
-    expect(labels(chat.last())).toEqual(["Confirm", "Discard", "Fix date", "Edit"]);
+    expect(labels(chat.last())).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
   });
 
   it("a voice note sent while waiting for a correction is the correction", async () => {

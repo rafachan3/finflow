@@ -10,7 +10,7 @@ vi.mock("../../src/config.js", async () => {
 
 useJourneys();
 
-const REVIEW = ["Confirm", "Discard", "Fix date", "Edit"];
+const REVIEW = ["Confirm", "Discard", "Edit", "Fix date"];
 
 describe("several purchases in one message", () => {
   it("two stores become two labelled cards, each saved on its own Confirm", async () => {

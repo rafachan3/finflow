@@ -56,7 +56,7 @@ describe("/pending", () => {
     const resent = await send("/pending");
     expect(resent.map((r) => header(r.text))).toEqual([expect.stringMatching(/ · CAD 3\.00$/), "Open purchases:"]);
     expect(resent[0].thread).toBe(t1);
-    expect(labels(resent[0])).toEqual(["Confirm", "Discard", "Fix date", "Edit"]);
+    expect(labels(resent[0])).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
     expect(resent[1].text).toContain("Dollar Corner · $3.00");
     expect(gemini.calls).toHaveLength(1);
 
@@ -76,7 +76,7 @@ describe("/pending", () => {
     const [card, list] = await send("/pending");
     expect(card.thread).toBeDefined();
     expect(chat.topicName(card.thread!)).toBe("Sandwich Shop · $14.00");
-    expect(labels(card)).toEqual(["Confirm", "Discard", "Fix date", "Edit"]);
+    expect(labels(card)).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
     expect(labels(chat.current(old))).toEqual([]);
     expect(list.html).toBe(`Open purchases:\n• <a href="https://t.me/journey_bot/${card.thread}">Sandwich Shop · $14.00</a>`);
     expect((await ledger.ingestions()).map((r) => r.telegram_thread_id)).toEqual([card.thread]);
@@ -94,7 +94,7 @@ describe("/pending", () => {
     expect((await send("/pending")).map((r) => header(r.text))).toEqual(["Open purchases:"]);
     const [card] = await send("/pending");
     expect(chat.topicName(card.thread!)).toBe("Sandwich Shop · $14.00");
-    expect(labels(card)).toEqual(["Confirm", "Discard", "Fix date", "Edit"]);
+    expect(labels(card)).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
     await chat.tap(card, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.00" }]);
   });

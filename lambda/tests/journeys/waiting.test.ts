@@ -48,7 +48,7 @@ describe("a card waiting for a date", () => {
     const resent = chat.last();
     // Resent like /pending: no (i of n) from the original batch.
     expect(resent.text.split("\n")[0]).toBe(`Expense · ${todayToronto()} · CAD 3.00`);
-    expect(labels(resent)).toEqual(["Confirm", "Discard", "Fix date", "Edit"]);
+    expect(labels(resent)).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
     await chat.tap(resent, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "3.00" }]);
   });

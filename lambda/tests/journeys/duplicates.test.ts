@@ -10,7 +10,7 @@ vi.mock("../../src/config.js", async () => {
 
 useJourneys();
 
-const REVIEW = ["Confirm", "Discard", "Fix date", "Edit"];
+const REVIEW = ["Confirm", "Discard", "Edit", "Fix date"];
 
 type Event = Record<string, unknown>;
 

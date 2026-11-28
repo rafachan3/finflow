@@ -35,7 +35,7 @@ export function journeyConfig() {
 type Sent = { method: string; body: Record<string, unknown>; failed: boolean; messageId?: number };
 
 /** A button with no callback_data must be disabled; Telegram sends nothing when it is tapped. */
-type Button = { text: string; callback_data?: string; disabled?: object };
+type Button = { text: string; callback_data?: string; style?: string; disabled?: object };
 type Shown = { text: string; keyboard: Button[][]; thread?: number };
 
 /** file_id -> file_path of the media the next message carries; getFile knows nothing else. */
@@ -477,7 +477,7 @@ export function useJourneys(): void {
 
 export type Reply = {
   text: string;
-  buttons: { text: string; data: string }[];
+  buttons: { text: string; data: string; style?: string }[];
   messageId?: number;
   /** The topic it was sent in; none in the main view. */
   thread?: number;
@@ -488,7 +488,7 @@ export type Reply = {
 function toReply(shown: Shown, messageId?: number, html?: string): Reply {
   return {
     text: shown.text,
-    buttons: shown.keyboard.flat().map((b) => ({ text: b.text, data: b.callback_data ?? "" })),
+    buttons: shown.keyboard.flat().map((b) => ({ text: b.text, data: b.callback_data ?? "", ...(b.style ? { style: b.style } : {}) })),
     messageId,
     ...(shown.thread !== undefined ? { thread: shown.thread } : {}),
     ...(html !== undefined ? { html } : {}),

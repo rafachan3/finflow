@@ -23,7 +23,7 @@ afterAll(() => {
   vi.useRealTimers();
 });
 
-const REVIEW = ["Confirm", "Discard", "Fix date", "Edit"];
+const REVIEW = ["Confirm", "Discard", "Edit", "Fix date"];
 
 /** The owner's monthly internet bill, tracked with four payments. */
 async function internetBill(): Promise<number> {

@@ -272,7 +272,7 @@ export async function answerCallbackQuery(
   }
 }
 
-type Button = { text: string; callback_data: string };
+type Button = { text: string; callback_data: string; style?: "success" | "danger" };
 /** A button that only shows a state: Telegram greys it out and sends nothing on a tap. */
 type InertButton = { text: string; disabled: Record<string, never> };
 
@@ -297,15 +297,14 @@ export function reviewKeyboard(
   const first: Button[] = [];
   if (confirm) {
     const data = series ? `cr:${ingestionId}:${series.id}` : `c:${ingestionId}`;
-    first.push({ text: "Confirm", callback_data: data });
+    first.push({ text: "Confirm", callback_data: data, style: "success" });
   }
-  first.push({ text: "Discard", callback_data: `d:${ingestionId}` });
-  const second: Button[] = [
-    { text: "Fix date", callback_data: `f:${ingestionId}` },
-  ];
+  first.push({ text: "Discard", callback_data: `d:${ingestionId}`, style: "danger" });
+  const second: Button[] = [];
   if (edit) {
     second.push({ text: "Edit", callback_data: `e:${ingestionId}` });
   }
+  second.push({ text: "Fix date", callback_data: `f:${ingestionId}` });
   const rows = [first, second];
   if (series) {
     rows.push([{ text: seriesLabel(series.name, true), callback_data: `rt:${ingestionId}:${series.id}` }]);

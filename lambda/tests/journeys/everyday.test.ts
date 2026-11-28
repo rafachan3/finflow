@@ -21,7 +21,7 @@ vi.mock("../../src/config.js", async () => {
 
 useJourneys();
 
-const REVIEW = ["Confirm", "Discard", "Fix date", "Edit"];
+const REVIEW = ["Confirm", "Discard", "Edit", "Fix date"];
 // Gemini's deposit, withdrawal and move between accounts, in message order.
 const [deposit, withdrawal] = (golden("transfer-withdrawal").recorded as { events: object[] }).events;
 
@@ -302,13 +302,25 @@ describe("receipts and voice notes", () => {
     expect(labels(chat.last())).toEqual(REVIEW);
   });
 
+  it("the card's Confirm is green, Discard red, and Edit comes before Fix date", async () => {
+    gemini.extract = golden("text-with-note").recorded;
+    await chat.text("14 lunch at Sandwich Shop on Oct 25");
+
+    expect(chat.last().buttons.map((b) => [b.text, b.style])).toEqual([
+      ["Confirm", "success"],
+      ["Discard", "danger"],
+      ["Edit", undefined],
+      ["Fix date", undefined],
+    ]);
+  });
+
   it("a receipt with no printed date is saved without Confirm until a date is given", async () => {
     gemini.extract = golden("receipt-no-date").recorded;
     await chat.photo();
 
     const card = chat.last();
     expect(card.text).toContain("✗ date missing: send YYYY-MM-DD, Aug 10, or yesterday");
-    expect(labels(card)).toEqual(["Discard", "Fix date", "Edit"]);
+    expect(labels(card)).toEqual(["Discard", "Edit", "Fix date"]);
     expect((await ledger.ingestions())[0].status).toBe("pending");
 
     await chat.tap(card, "Fix date");

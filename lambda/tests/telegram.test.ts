@@ -25,16 +25,16 @@ import {
 describe("reviewKeyboard", () => {
   const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
-  it("puts Confirm and Discard on the first row and Fix date and Edit on the second", () => {
+  it("puts a green Confirm and a red Discard on the first row, and Edit then Fix date on the second", () => {
     expect(reviewKeyboard(id)).toEqual({
       inline_keyboard: [
         [
-          { text: "Confirm", callback_data: `c:${id}` },
-          { text: "Discard", callback_data: `d:${id}` },
+          { text: "Confirm", callback_data: `c:${id}`, style: "success" },
+          { text: "Discard", callback_data: `d:${id}`, style: "danger" },
         ],
         [
-          { text: "Fix date", callback_data: `f:${id}` },
           { text: "Edit", callback_data: `e:${id}` },
+          { text: "Fix date", callback_data: `f:${id}` },
         ],
       ],
     });
@@ -43,10 +43,10 @@ describe("reviewKeyboard", () => {
   it("omits Confirm but keeps Edit when confirm is false", () => {
     expect(reviewKeyboard(id, { confirm: false })).toEqual({
       inline_keyboard: [
-        [{ text: "Discard", callback_data: `d:${id}` }],
+        [{ text: "Discard", callback_data: `d:${id}`, style: "danger" }],
         [
-          { text: "Fix date", callback_data: `f:${id}` },
           { text: "Edit", callback_data: `e:${id}` },
+          { text: "Fix date", callback_data: `f:${id}` },
         ],
       ],
     });
@@ -55,7 +55,7 @@ describe("reviewKeyboard", () => {
   it("omits Edit when edit is false", () => {
     expect(reviewKeyboard(id, { confirm: false, edit: false })).toEqual({
       inline_keyboard: [
-        [{ text: "Discard", callback_data: `d:${id}` }],
+        [{ text: "Discard", callback_data: `d:${id}`, style: "danger" }],
         [{ text: "Fix date", callback_data: `f:${id}` }],
       ],
     });

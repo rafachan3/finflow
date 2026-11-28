@@ -10,7 +10,7 @@ vi.mock("../../src/config.js", async () => {
 
 useJourneys();
 
-const REVIEW = ["Confirm", "Discard", "Fix date", "Edit"];
+const REVIEW = ["Confirm", "Discard", "Edit", "Fix date"];
 
 /** Today (Toronto) moved by whole days. */
 function daysFromToday(days: number): string {
@@ -105,6 +105,6 @@ describe("date sanity warning", () => {
     gemini.extract = lunchOn(null);
     await chat.photo();
     expect(dateWarnings(chat.last().text)).toEqual([]);
-    expect(labels(chat.last())).toEqual(["Discard", "Fix date", "Edit"]);
+    expect(labels(chat.last())).toEqual(["Discard", "Edit", "Fix date"]);
   });
 });
