@@ -11,6 +11,7 @@ async function callTelegram(
   botToken: string,
   method: string,
   body: Record<string, unknown>,
+  timeoutMs?: number,
 ): Promise<{ ok?: boolean; description?: string; result?: unknown }> {
   const res = await fetch(
     `https://api.telegram.org/bot${botToken}/${method}`,
@@ -18,6 +19,7 @@ async function callTelegram(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      ...(timeoutMs !== undefined ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     },
   );
 
@@ -148,6 +150,24 @@ export async function editMessageText(
 /** Deletes a sent message; Telegram refuses one older than 48 hours. */
 export async function deleteMessage(botToken: string, chatId: number, messageId: number): Promise<void> {
   await postTelegram(botToken, "deleteMessage", { chat_id: chatId, message_id: messageId });
+}
+
+/** A reaction is a courtesy: it never holds up the card behind it for longer than this. */
+export const REACTION_TIMEOUT_MS = 2000;
+
+/** Sets one emoji reaction on a message, replacing the bot's earlier one; a refusal or timeout throws. */
+export async function setMessageReaction(
+  botToken: string,
+  chatId: number,
+  messageId: number,
+  emoji: string,
+): Promise<void> {
+  await callTelegram(
+    botToken,
+    "setMessageReaction",
+    { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] },
+    REACTION_TIMEOUT_MS,
+  );
 }
 
 /** Sets the bot's command menu to the command table. Run by the deploy workflow. */

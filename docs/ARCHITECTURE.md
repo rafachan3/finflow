@@ -77,8 +77,9 @@ dbt models and the agent read it, so numbers agree everywhere.
 - Lambda's free tier is **perpetual**, not 12-month: 1M requests and 400k
   GB-seconds per month, against a workload of ~150 invocations. Ingestion
   compute is $0 indefinitely, not $0 until a trial expires.
-- The handler is intentionally thin: authenticate → extract (one Gemini
-  request) → validate → persist pending → duplicate check → reply. The
+- The handler is intentionally thin: authenticate → react 👀 (Gemini-bound messages only,
+  ≤ 2 s, best effort) → extract (one Gemini request) → validate → persist
+  pending → duplicate check → reply → react 👍 or 😢. The
   duplicate check is one read-only query per saved card (also on
   `/pending`, Fix date and Edit), adds at most one `!` warning line, and
   never removes Confirm; if it fails the card goes out without it. A second

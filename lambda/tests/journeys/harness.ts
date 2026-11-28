@@ -64,7 +64,19 @@ const telegram = {
   refuseTopicCreates: 0,
   refuseTopicDeletes: 0,
   refuseTopicEdits: 0,
+  /** Reactions refused, as scripted rejections a journey takes back. */
+  refuseReactions: 0,
+  /** The accepted reaction emoji on each message, by message_id, in call order. */
+  reactions: new Map<number, string[]>(),
+  /** The message_id of the owner's latest message; never a topic notice. */
+  lastOwnMessage: undefined as number | undefined,
 };
+
+/** ReactionTypeEmoji.emoji's allowed values, byte-for-byte as the Bot API docs list them. */
+const REACTION_EMOJI = new Set(
+  ("❤ 👍 👎 🔥 🥰 👏 😁 🤔 🤯 😱 🤬 😢 🎉 🤩 🤮 💩 🙏 👌 🕊 🤡 🥱 🥴 😍 🐳 ❤‍🔥 🌚 🌭 💯 🤣 ⚡ 🍌 🏆 💔 🤨 😐 🍓 🍾 💋 🖕 😈 " +
+    "😴 😭 🤓 👻 👨‍💻 👀 🎃 🙈 😇 😨 🤝 ✍ 🤗 🫡 🎅 🎄 ☃ 💅 🤪 🗿 🆒 💘 🙉 🦄 😘 💊 🙊 😎 👾 🤷‍♂ 🤷 🤷‍♀ 😡").split(" "),
+);
 
 function threadOf(body: Record<string, unknown>): number | undefined {
   return typeof body.message_thread_id === "number" ? body.message_thread_id : undefined;
@@ -147,6 +159,12 @@ function telegramViolation(method: string, body: Record<string, unknown>): strin
   }
   if (method === "answerCallbackQuery" && typeof body.text === "string" && body.text.length > 200) {
     return "answerCallbackQuery: text must be at most 200 characters";
+  }
+  if (method === "setMessageReaction") {
+    const reaction = body.reaction as { type?: string; emoji?: string }[] | undefined;
+    if (!reaction?.every((r) => r.type === "emoji" && REACTION_EMOJI.has(r.emoji ?? ""))) {
+      return "setMessageReaction: REACTION_INVALID";
+    }
   }
   const thread = threadOf(body);
   if ((method === "sendMessage" && thread !== undefined) || method === "editForumTopic" || method === "deleteForumTopic") {
@@ -265,6 +283,7 @@ const server = setupServer(
       );
     }
     if (TOPIC_CALLS.has(method)) return topicCall(method, body);
+    if (method === "setMessageReaction") return reactionCall(body);
     if (method === "getMe") {
       telegram.sent.push({ method, body, failed });
       return HttpResponse.json({ ok: true, result: { id: 1, is_bot: true, first_name: "Journey", username: "journey_bot" } });
@@ -366,6 +385,22 @@ function topicCall(method: string, body: Record<string, unknown>) {
   return HttpResponse.json({ ok: true, result: true });
 }
 
+/** setMessageReaction on a valid payload; a scripted refusal is recorded as a rejection too. */
+function reactionCall(body: Record<string, unknown>) {
+  if (telegram.refuseReactions > 0) {
+    telegram.refuseReactions--;
+    const refused = "setMessageReaction: refused";
+    telegram.rejected.push(refused);
+    telegram.sent.push({ method: "setMessageReaction", body, failed: true });
+    return HttpResponse.json({ ok: false, description: `Bad Request: ${refused}` }, { status: 400 });
+  }
+  telegram.sent.push({ method: "setMessageReaction", body, failed: false });
+  const id = Number(body.message_id);
+  const emoji = (body.reaction as { emoji: string }[]).map((r) => r.emoji);
+  telegram.reactions.set(id, [...(telegram.reactions.get(id) ?? []), ...emoji]);
+  return HttpResponse.json({ ok: true, result: true });
+}
+
 const realSleep = retryWait.sleep;
 
 const s3 = mockClient(S3Client);
@@ -408,6 +443,9 @@ export function useJourneys(): void {
     telegram.refuseTopicCreates = 0;
     telegram.refuseTopicDeletes = 0;
     telegram.refuseTopicEdits = 0;
+    telegram.refuseReactions = 0;
+    telegram.reactions = new Map();
+    telegram.lastOwnMessage = undefined;
     gemini.calls = [];
     gemini.lastSystem = "";
     gemini.lastUserText = [];
@@ -469,6 +507,8 @@ let last: unknown;
 
 async function deliver(update: unknown, secret = SECRET): Promise<Result> {
   last = update;
+  const sent = (update as { message?: { message_id: number; forum_topic_created?: unknown; forum_topic_edited?: unknown } }).message;
+  if (sent && !sent.forum_topic_created && !sent.forum_topic_edited) telegram.lastOwnMessage = sent.message_id;
   const { handler } = await import("../../src/handler.js");
   const event = {
     headers: { "x-telegram-bot-api-secret-token": secret },
@@ -645,6 +685,23 @@ export const chat = {
   /** The payloads of the bot's accepted calls to this Bot API method, in order. */
   calls(method: string): Record<string, unknown>[] {
     return telegram.sent.filter((s) => s.method === method && !s.failed).map((s) => s.body);
+  },
+  /** Every accepted call the bot made, of any method, in order. */
+  history(): { method: string; body: Record<string, unknown> }[] {
+    return telegram.sent.filter((s) => !s.failed).map(({ method, body }) => ({ method, body }));
+  },
+  /** The next n setMessageReaction calls are refused, as scripted rejections a journey takes back. */
+  refuseNextReactions(n: number) {
+    telegram.refuseReactions = n;
+  },
+  /** The accepted reaction emoji on this message, in order. */
+  reactions(messageId: number): string[] {
+    return telegram.reactions.get(messageId) ?? [];
+  },
+  /** The message_id of the owner's latest message, never a topic notice. */
+  lastOwnMessage(): number {
+    if (telegram.lastOwnMessage === undefined) throw new Error("the owner has sent no message");
+    return telegram.lastOwnMessage;
   },
   /** Taps a button on the message as it shows now; Telegram sends that state with the tap. */
   tap(reply: Reply, label: string, from = OWNER) {

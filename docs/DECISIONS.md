@@ -4006,3 +4006,33 @@ refused ("query is too old"), and a Confirm whose row the database refuses.
 - **Ruled out:** a 200 only for SQLSTATE classes 22 and 23 (the first
   version of this fix), because every error not on that list, our own
   included, kept looping; string-matching our own error messages.
+
+---
+
+## 2026-11-27: The bot reacts to the owner's message to show it was received
+
+A photo or voice note can take several seconds to read, and until the card
+arrived nothing told the owner the bot had it.
+
+- **A reaction on the owner's own message:** 👀 when it goes to Gemini, 👍
+  when its card (or corrected card) is out, 😢 after the final failure reply.
+  It marks the message itself, adds nothing to the chat and needs no cleanup.
+- **👀 is set after routing, not straight after authentication:** only the
+  routing (commands, `/recurring` prompt answers, the wait lookup) knows the
+  message goes to Gemini. Commands, date answers and still-waiting replies get
+  no reaction; button taps never do.
+- **😢 when nothing was saved, 👍 when anything was:** a multi-purchase message
+  with one saved card and one failed-checks preview gets 👍. A Telegram resend
+  of a saved update gets 👍 again and no second card. 😢 is set only after the
+  failure reply was sent, so a reply that fails to send 500s with no 😢; the
+  out-of-time "Gemini is overloaded" reply counts as a failure reply.
+- **Best effort with a 2 s cap:** a refused or slow reaction is logged and the
+  card still goes out. ✅ is not an allowed reaction emoji (400
+  `REACTION_INVALID`); 👀, 👍 and 😢 are.
+- **Live checks (test bot, 2026-11-27):** reactions set by the bot raised no
+  notification on a locked phone, so three states per expense cost no pings.
+  Set while the phone was offline, only the latest reaction showed on
+  reconnect; 👀 can be skipped, which is harmless since 👍 or 😢 follows.
+- **Ruled out:** a typing indicator and a message draft (they last 5 s and 30 s,
+  so neither survives a bad network or has a final state), and a placeholder
+  message (an extra message in the chat for every expense).

@@ -45,6 +45,7 @@ vi.mock("../src/telegram.js", async (importActual) => ({
   sendMessage: vi.fn(),
   editMessageReplyMarkup: vi.fn(),
   editMessageText: vi.fn(),
+  setMessageReaction: vi.fn(),
   downloadTelegramFile: vi.fn(),
   largestPhotoFileId: vi.fn(() => "file-big"),
   voiceFileId: vi.fn(() => "voice-id"),

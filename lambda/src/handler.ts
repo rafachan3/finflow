@@ -95,6 +95,7 @@ import {
   reviewKeyboard,
   savedCardKeyboard,
   sendMessage,
+  setMessageReaction,
   topicThread,
   toggleCardSeries,
   topicLink,
@@ -160,6 +161,21 @@ const NOTHING_PENDING = "No pending cards.";
 
 const GEMINI_OVERLOADED =
   "Gemini is overloaded right now. Send it again in a minute.";
+
+/** Reactions on the owner's own message: read and sent to Gemini, card out, or nothing saved. */
+const SEEN = "👀";
+const DONE = "👍";
+const FAILED = "😢";
+
+/** Best effort: a refused or slow reaction is logged and never holds up the reply. */
+async function react(botToken: string, message: TelegramMessage, emoji: string): Promise<void> {
+  if (message.message_id === undefined) return;
+  try {
+    await setMessageReaction(botToken, message.chat.id, message.message_id, emoji);
+  } catch (err) {
+    console.error("reaction error", err);
+  }
+}
 
 /** Server overload or a hang that survived generateJson's retries is not the owner's input. */
 function failureReply(err: unknown, fallback: string): string {
@@ -357,12 +373,13 @@ async function handleAwaitingDate(
 
 async function handleAwaitingEdit(
   text: string,
-  chatId: number,
+  message: TelegramMessage,
   config: Awaited<ReturnType<typeof getConfig>>,
   awaiting: Awaiting,
   from?: string,
   thread?: number,
 ): Promise<APIGatewayProxyResultV2> {
+  const chatId = message.chat.id;
   try {
     const today = todayToronto();
     const taxonomy = await loadTaxonomy();
@@ -384,16 +401,19 @@ async function handleAwaitingEdit(
         waitingKeyboard(awaiting.id),
         { thread },
       );
+      await react(config.botToken, message, FAILED);
       return ok("ok");
     }
 
     const applied = await applyIngestionEdit(awaiting.id, extraction);
     if (!applied) {
       await sendMessage(config.botToken, chatId, await handledAck(awaiting.id), undefined, { thread });
+      await react(config.botToken, message, DONE);
       return ok("ok");
     }
 
     await sendCorrectedCard(config.botToken, chatId, awaiting, extraction, checks, thread);
+    await react(config.botToken, message, DONE);
     return ok("ok");
   } catch (err) {
     console.error("edit extract error", err);
@@ -404,6 +424,7 @@ async function handleAwaitingEdit(
       waitingKeyboard(awaiting.id),
       { thread },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
 }
@@ -436,6 +457,7 @@ async function handleAwaitingVoiceEdit(
         waitingKeyboard(awaiting.id),
         { thread },
       );
+      await react(config.botToken, message, FAILED);
       return ok("ok");
     }
   } catch (err) {
@@ -447,13 +469,15 @@ async function handleAwaitingVoiceEdit(
       waitingKeyboard(awaiting.id),
       { thread },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
   if (!text) {
     await sendMessage(config.botToken, message.chat.id, WAITING_EDIT, waitingKeyboard(awaiting.id), { thread });
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
-  return await handleAwaitingEdit(text, message.chat.id, config, awaiting, model, thread);
+  return await handleAwaitingEdit(text, message, config, awaiting, model, thread);
 }
 
 /**
@@ -757,6 +781,8 @@ async function offerEvents(args: {
     }));
     const inserted = await insertPendingIngestions(rows);
     if (inserted === "duplicate") {
+      // Telegram resent an update whose card is already out.
+      await react(args.config.botToken, args.update.message!, DONE);
       return ok("duplicate");
     }
     // Buttons carry the id the database returned, as before.
@@ -809,6 +835,7 @@ async function offerEvents(args: {
       console.error("card send error", err);
     }
   }
+  await react(botToken, args.update.message!, persisted.length > 0 ? DONE : FAILED);
   return ok("ok");
 }
 
@@ -817,6 +844,7 @@ async function handlePhoto(
   config: Awaited<ReturnType<typeof getConfig>>,
 ): Promise<APIGatewayProxyResultV2> {
   const message = update.message!;
+  await react(config.botToken, message, SEEN);
   try {
     const file = await downloadTelegramFile(
       config.botToken,
@@ -845,6 +873,7 @@ async function handlePhoto(
       undefined,
       { thread: topicThread(message) },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
 }
@@ -854,6 +883,7 @@ async function handleVoice(
   config: Awaited<ReturnType<typeof getConfig>>,
 ): Promise<APIGatewayProxyResultV2> {
   const message = update.message!;
+  await react(config.botToken, message, SEEN);
   try {
     const file = await downloadTelegramFile(
       config.botToken,
@@ -882,6 +912,7 @@ async function handleVoice(
       undefined,
       { thread: topicThread(message) },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
 }
@@ -929,6 +960,7 @@ async function handleMessage(
     const text = message.text?.trim();
     if (!text) {
       if (awaiting.status === "awaiting_edit" && message.voice) {
+        await react(config.botToken, message, SEEN);
         return await handleAwaitingVoiceEdit(message, config, awaiting);
       }
       await sendMessage(
@@ -941,9 +973,10 @@ async function handleMessage(
       return ok("ok");
     }
     if (awaiting.status === "awaiting_edit") {
+      await react(config.botToken, message, SEEN);
       return await handleAwaitingEdit(
         text,
-        message.chat.id,
+        message,
         config,
         awaiting,
         undefined,
@@ -972,6 +1005,7 @@ async function handleMessage(
     return ok("ignored");
   }
 
+  await react(config.botToken, message, SEEN);
   try {
     const today = todayToronto();
     const taxonomy = await loadTaxonomy();
@@ -988,6 +1022,7 @@ async function handleMessage(
       undefined,
       { thread: topicThread(message) },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
 }

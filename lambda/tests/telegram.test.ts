@@ -12,10 +12,12 @@ import {
   editMessageReplyMarkup,
   editMessageText,
   esc,
+  REACTION_TIMEOUT_MS,
   largestPhotoFileId,
   reviewKeyboard,
   savedCardKeyboard,
   sendMessage,
+  setMessageReaction,
   voiceFileId,
   waitingKeyboard,
 } from "../src/telegram.js";
@@ -213,6 +215,25 @@ describe("topics", () => {
     expect(await botUsername("T")).toBe("journey_bot");
     expect(await botUsername("T")).toBe("journey_bot");
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("sets one emoji reaction on a message", async () => {
+    const fetchMock = answer(true);
+    vi.stubGlobal("fetch", fetchMock);
+    await setMessageReaction("T", 5, 9, "👀");
+    expect(sent(fetchMock).url).toBe("https://api.telegram.org/botT/setMessageReaction");
+    expect(sent(fetchMock).body).toEqual({ chat_id: 5, message_id: 9, reaction: [{ type: "emoji", emoji: "👀" }] });
+  });
+
+  it("setMessageReaction gives up after its timeout", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const fetchMock = vi.fn().mockRejectedValue(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(setMessageReaction("T", 5, 9, "👀")).rejects.toThrow("timeout");
+    expect(REACTION_TIMEOUT_MS).toBe(2000);
+    expect(timeout).toHaveBeenCalledWith(REACTION_TIMEOUT_MS);
+    expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    timeout.mockRestore();
   });
 
   it("sets topic mode with setMySettings", async () => {
