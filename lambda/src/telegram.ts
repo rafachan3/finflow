@@ -82,6 +82,20 @@ export function esc(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+async function postSend(
+  botToken: string,
+  method: string,
+  body: Record<string, unknown>,
+  replyMarkup: object | undefined,
+): Promise<number | undefined> {
+  if (replyMarkup !== undefined) {
+    body.reply_markup = replyMarkup;
+  }
+  const { result } = await callTelegram(botToken, method, body);
+  const id = (result as { message_id?: unknown } | undefined)?.message_id;
+  return typeof id === "number" ? id : undefined;
+}
+
 /** Sends a message; its message_id, when Telegram returns one. */
 export async function sendMessage(
   botToken: string,
@@ -90,17 +104,22 @@ export async function sendMessage(
   replyMarkup?: object,
   format: Format = {},
 ): Promise<number | undefined> {
-  const body: Record<string, unknown> = {
-    chat_id: chatId,
-    text,
-    ...formatFields(format),
-  };
-  if (replyMarkup !== undefined) {
-    body.reply_markup = replyMarkup;
-  }
-  const { result } = await callTelegram(botToken, "sendMessage", body);
-  const id = (result as { message_id?: unknown } | undefined)?.message_id;
-  return typeof id === "number" ? id : undefined;
+  return postSend(botToken, "sendMessage", { chat_id: chatId, text, ...formatFields(format) }, replyMarkup);
+}
+
+/**
+ * Sends a rich message (tables and headings), whose body is HTML in the
+ * `rich_message` field, never `text` or `parse_mode`. Its message_id, when
+ * Telegram returns one.
+ */
+export async function sendRichMessage(
+  botToken: string,
+  chatId: number,
+  html: string,
+  replyMarkup?: object,
+  format: Pick<Format, "silent" | "thread"> = {},
+): Promise<number | undefined> {
+  return postSend(botToken, "sendRichMessage", { chat_id: chatId, rich_message: { html }, ...formatFields(format) }, replyMarkup);
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   reviewKeyboard,
   savedCardKeyboard,
   sendMessage,
+  sendRichMessage,
   setMessageReaction,
   voiceFileId,
   waitingKeyboard,
@@ -168,6 +169,19 @@ describe("topics", () => {
     await sendMessage("T", 5, "hi");
     expect(sent(fetchMock, 0).body.message_thread_id).toBe(42);
     expect(sent(fetchMock, 1).body).not.toHaveProperty("message_thread_id");
+  });
+
+  it("sends a rich message into a topic and returns its id", async () => {
+    const fetchMock = answer({ message_id: 9 });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await sendRichMessage("T", 5, "<p>hi</p>", { inline_keyboard: [] }, { thread: 42 })).toBe(9);
+    expect(sent(fetchMock).url).toBe("https://api.telegram.org/botT/sendRichMessage");
+    expect(sent(fetchMock).body).toEqual({
+      chat_id: 5,
+      rich_message: { html: "<p>hi</p>" },
+      message_thread_id: 42,
+      reply_markup: { inline_keyboard: [] },
+    });
   });
 
   it("creates a topic and returns its thread id", async () => {

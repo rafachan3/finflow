@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { sendMessage, answerCallbackQuery, downloadTelegramFile } from "../../src/telegram.js";
-import { takeStrayRequests, takeTelegramRejections, useJourneys } from "./harness.js";
+import { editMessageReplyMarkup, sendMessage, sendRichMessage, answerCallbackQuery, downloadTelegramFile } from "../../src/telegram.js";
+import { chat, shownDate, takeStrayRequests, takeTelegramRejections, todayToronto, useJourneys } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
   const { journeyConfig } = await import("./harness.js");
@@ -69,8 +69,67 @@ describe("the journey fakes", () => {
     expect(takeTelegramRejections()).toEqual(["sendMessage: message thread not found"]);
   });
 
+  it("reject rich HTML that Telegram refuses, and accept the card's tags", async () => {
+    const card = "<h3>A</h3><p>b<br/>c</p><table><tr><th>x</th></tr><tr><td>y &amp; z</td></tr></table>";
+    await expect(sendRichMessage("t", 1, card)).resolves.toEqual(expect.any(Number));
+    await expect(sendRichMessage("t", 1, `<p>${"x".repeat(32_768 - 7)}</p>`)).resolves.toEqual(expect.any(Number));
+    const bad = [
+      "<blink>x</blink>",
+      "<p>A & B</p>",
+      "<p>1 < 2</p>",
+      "<p>x",
+      `<p>${"x".repeat(32_769 - 7)}</p>`,
+    ];
+    for (const html of bad) await expect(sendRichMessage("t", 1, html), html.slice(0, 20)).rejects.toThrow(/HTTP 400/);
+    expect(takeTelegramRejections()).toEqual([
+      "sendRichMessage: can't parse rich message: unsupported tag <blink>",
+      "sendRichMessage: can't parse rich message: unescaped &",
+      "sendRichMessage: can't parse rich message: unescaped <",
+      "sendRichMessage: can't parse rich message: unclosed <p>",
+      "sendRichMessage: message is too long",
+    ]);
+  });
+
+  it("the fake refuses a rich send to a topic that does not exist", async () => {
+    await expect(sendRichMessage("t", 1, "<p>hi</p>", undefined, { thread: 999 })).rejects.toThrow(/HTTP 400/);
+    expect(takeTelegramRejections()).toEqual(["sendRichMessage: message thread not found"]);
+  });
+
+  it("count a rich send in failNextSends, and show a rich message as plain lines", async () => {
+    chat.failNextSends(1);
+    await expect(sendRichMessage("t", 1, "<p>hi</p>")).rejects.toThrow(/HTTP 502/);
+    const html = "<h3>Acme Mart · $9.00</h3><table><tr><th>Item</th><th>$</th></tr><tr><td><b>Mini</b><br/>note</td><td>1.00</td></tr></table>";
+    await sendRichMessage("t", 1, html, { inline_keyboard: [[{ text: "Go", callback_data: "g" }]] });
+    expect(chat.last()).toMatchObject({
+      rich: true,
+      html,
+      text: "Acme Mart · $9.00\nItem | $\nMini / note | 1.00",
+      buttons: [{ text: "Go", data: "g" }],
+    });
+  });
+
+  it("judge a rich message's edit by its text and keyboard alone, as for a plain one", async () => {
+    const keyboard = (label: string) => ({ inline_keyboard: [[{ text: label, callback_data: "g" }]] });
+    const rich = (await sendRichMessage("t", 1, "<p>hi</p>", keyboard("Go"), { silent: true }))!;
+    const plain = (await sendMessage("t", 1, "hi", keyboard("Go")))!;
+    await editMessageReplyMarkup("t", 1, rich, keyboard("Go"));
+    await editMessageReplyMarkup("t", 1, plain, keyboard("Go"));
+    await editMessageReplyMarkup("t", 1, rich, keyboard("Done"));
+    expect(takeTelegramRejections()).toEqual([
+      "editMessageReplyMarkup: message is not modified",
+      "editMessageReplyMarkup: message is not modified",
+    ]);
+  });
+
   it("reject a file that no message carried", async () => {
     await expect(downloadTelegramFile("t", "photo-small")).rejects.toThrow(/HTTP 400|getFile/);
     expect(takeTelegramRejections()).toEqual(["getFile: no such file_id photo-small"]);
+  });
+
+  it("shownDate drops the year only for the current one", () => {
+    const year = todayToronto().slice(0, 4);
+    expect(shownDate(`${year}-11-24`)).toBe("Nov 24");
+    expect(shownDate(`${year}-01-05`)).toBe("Jan 5");
+    expect(shownDate("2019-11-24")).toBe("Nov 24, 2019");
   });
 });
