@@ -777,7 +777,7 @@ Next: Stage 3 (corrections by reply), built below.
 ## Telegram topics, Stage 3 (built 2026-11-29, not deployed)
 
 Branch `feat/telegram-corrections-by-reply`; the code deploys when the PR
-merges. **Migration 0028** (`ingestion_corrections`, a table for corrections to
+merges. **Migration 0028** (`transaction_corrections`, a table for corrections to
 a saved purchase) is not applied to production: the chief of staff runs
 `supabase db push --dry-run`, then `supabase db push`, before merging, so it is
 true once the PR is merged. No infra change and no dbt change. One golden
@@ -795,20 +795,25 @@ What changes for the owner:
   second correction that overtakes the first gets "That card changed while I was
   reading your message. Send the change again."
 - A saved purchase is fixed through a correction card that shows what changed.
-  It starts from the saved rows, so values changed after saving survive. Confirm
+  It starts from the saved rows, so values changed after saving survive. Another
+  reply builds on an open correction card only while the purchase is unchanged
+  since that card; after a change elsewhere it starts from the saved rows again,
+  so Confirm keeps that change. Confirm
   applies it in place (the transaction is locked before the correction); Discard
   keeps the saved purchase. A Confirm on a stale correction closes it. A change
   of kind is refused with a reply.
 - A card inside its own topic has only Confirm and Discard, plus the line
   "Write here to change anything" (or "Write the date here to fix it" when the
   date is missing, with only Discard). The series toggle stays. Cards outside a
-  topic keep today's keyboard, and the old `e:`, `f:` and `k:` buttons still
-  work on old cards.
+  topic keep today's keyboard, and the old `e:` and `f:` card buttons (and the
+  waiting prompt's `k:`) still work.
 - A date written alone in the topic fixes the date without calling Gemini and
   gets no reaction; a date inside a sentence goes to the patch.
 - A text in a purchase topic is now always a correction, even one that reads
   like a new purchase; a photo is still a new purchase.
 - Refusal replies are best effort and never fail the update.
+- `/addmerchant` links a corrected purchase by its merchant as corrected, never
+  by the name it was first read with.
 
 Not yet checked: the live phone behaviour. Stage 3's own acceptance is the
 journeys and unit tests on this branch; no roadmap phase acceptance check is
