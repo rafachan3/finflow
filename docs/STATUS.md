@@ -764,8 +764,9 @@ What changes for the owner:
   nothing more and `/pending` recovers the card. Plain cards from before keep
   working: taps edit only the keyboard.
 
-Open follow-up: `nudge.ts` marks a digest run failed on any `TelegramError`,
-including a 5xx that may follow delivery.
+Follow-up closed (2026-11-28): `nudge.ts` now marks a digest run failed only
+on a 4xx; a 5xx is left `claimed` like no answer, so a retry never repeats a
+digest that may have arrived (DECISIONS 2026-11-28, digest).
 
 Fixed after Stage 2 (2026-11-28): a saved Edit correction whose corrected card
 cannot be sent is logged and gets 👍, not "Couldn't apply that" and 😢;
