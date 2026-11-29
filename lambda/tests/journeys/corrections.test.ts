@@ -48,6 +48,21 @@ function lastIn(thread: number): Reply {
   return chat.replies().filter((r) => r.thread === thread).at(-1)!;
 }
 
+const CHANGING = "✏️ What's changing";
+const TABLE_HEAD = [CHANGING, "Item | Field | Before | After", "— | Amount | $14.00 | $14.50", "Sub | Amount | 14.00 | 14.50"];
+// The saved lunch's note is the one the text-with-note golden read.
+const NOTE_ROW = "— | Note | I was too tired and didn't pack my lunch. | paid at the counter";
+
+/** Every What's changing table the bot sent in this topic, as sent. */
+function tablesIn(thread: number): Reply[] {
+  return chat.replies().filter((r) => r.thread === thread && r.text.split("\n")[0] === CHANGING);
+}
+
+/** The latest What's changing table in this topic, as sent; read it through chat.current() after taps. */
+function changesIn(thread: number): Reply {
+  return tablesIn(thread).at(-1)!;
+}
+
 describe("correcting an unsaved card by writing in its topic", () => {
   it("a reply to an unsaved card corrects it in place: same message, buttons kept, topic renamed", async () => {
     const card = await lunchCard();
@@ -153,11 +168,11 @@ describe("correcting an unsaved card by writing in its topic", () => {
 
       expect(answer.statusCode).toBe(200);
       expect(await ledger.transactions()).toMatchObject([{ amount: "14.00" }]);
-      // It is offered for the saved purchase, with no second Gemini call.
-      expect(lastIn(card.thread!).text.split("\n").slice(0, 2)).toEqual([
-        "✏️ Correcting the saved purchase",
-        "Amount: $14.00 → $14.50",
-      ]);
+      // It is offered for the saved purchase, with no second Gemini call: its table, then its card.
+      const [table, fix] = chat.replies().filter((r) => r.thread === card.thread).slice(-2);
+      expect(table.text.split("\n")).toContain("— | Amount | $14.00 | $14.50");
+      expect(fix).toEqual(lastIn(card.thread!));
+      expect(fix.text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
       // Two patch requests: the hung model and the one that answered. The race adds none.
       expect(gemini.calls.filter((c) => c.kind === "patch")).toHaveLength(2);
       expect(chat.reactions(chat.lastOwnMessage()).at(-1)).toBe("👍");
@@ -560,7 +575,6 @@ describe("a card in its own topic shows only Confirm and Discard", () => {
 });
 
 describe("correcting a saved purchase by writing in its topic", () => {
-  const FIX_HEAD = ["✏️ Correcting the saved purchase", "Amount: $14.00 → $14.50", "Sub: 14.00 → 14.50", "Sandwich Shop · $14.50"];
   const CORRECTION_STALE = "This purchase changed since that card was made. Reply again with the correction.";
 
   async function savedLunch(): Promise<Reply> {
@@ -593,9 +607,16 @@ describe("correcting a saved purchase by writing in its topic", () => {
 
     expect(chat.current(card)).toEqual(savedCard);
 
+    const table = changesIn(card.thread!);
+    expect(table.rich).toBe(true);
+    expect(table.buttons).toEqual([]);
+    expect(chat.replies().filter((r) => r.thread === card.thread).slice(-2)).toEqual([table, fix]);
+    expect(table.text.split("\n")).toEqual(TABLE_HEAD);
+
     expect(fix.rich).toBe(true);
     expect(fix.thread).toBe(card.thread);
-    expect(fix.text.split("\n").slice(0, 4)).toEqual(FIX_HEAD);
+    expect(fix.text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
+    expect(fix.text.split("\n").filter((l) => l.includes("→"))).toEqual([]);
     expect(labels(fix)).toEqual(["Confirm", "Discard"]);
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.00" }]);
     expect(chat.topicName(card.thread!)).toBe("✅ Sandwich Shop · $14.00");
@@ -607,9 +628,12 @@ describe("correcting a saved purchase by writing in its topic", () => {
     const card = await savedLunch();
     const [before] = await savedTx();
     const fix = await offeredFix(card);
+    const table = changesIn(card.thread!);
 
     await chat.tap(fix, "Confirm");
 
+    expect(chat.current(table).text.split("\n")).toEqual(["✅ Changed", ...TABLE_HEAD.slice(1)]);
+    expect(chat.current(table).rich).toBe(true);
     const after = await savedTx();
     expect(after).toEqual([{ id: before.id, date: before.date, amount: "14.50", lines: ["14.50"] }]);
     expect(labels(chat.current(fix))).toEqual(["✅ Saved"]);
@@ -629,6 +653,7 @@ describe("correcting a saved purchase by writing in its topic", () => {
 
     await chat.tap(fix, "Discard");
 
+    expect(chat.current(changesIn(card.thread!)).text.split("\n")).toEqual(["Not applied", ...TABLE_HEAD.slice(1)]);
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.00" }]);
     expect(chat.topicExists(card.thread!)).toBe(true);
     expect(chat.topicName(card.thread!)).toBe("✅ Sandwich Shop · $14.00");
@@ -706,15 +731,15 @@ describe("correcting a saved purchase by writing in its topic", () => {
   it("a second reply while a correction card is open builds on it and edits that card in place", async () => {
     const card = await savedLunch();
     const fix = await offeredFix(card);
+    const table = changesIn(card.thread!);
     const rich = chat.calls("sendRichMessage").length;
     gemini.patch = { ...(golden("edit-amount").recorded as Extraction), notes: "paid at the counter" };
 
     await chat.inTopic(card.thread!).text("add a note: paid at the counter");
 
     expect(chat.calls("sendRichMessage")).toHaveLength(rich);
-    const shown = chat.current(fix).text;
-    expect(shown).toContain("Amount: $14.00 → $14.50");
-    expect(shown).toContain("paid at the counter");
+    expect(chat.current(table).text.split("\n")).toEqual(expect.arrayContaining(["— | Amount | $14.00 | $14.50", NOTE_ROW]));
+    expect(chat.current(fix).text).toContain("paid at the counter");
     expect(JSON.parse(gemini.lastUserText[0])).toMatchObject({ amount: "14.50" });
     expect((await ledger.corrections()).map((c) => c.status)).toEqual(["superseded", "pending"]);
     const [newest] = await sql<{ id: string }>("select id::text from transaction_corrections where status = 'pending'");
@@ -733,6 +758,7 @@ describe("correcting a saved purchase by writing in its topic", () => {
     await chat.retry();
 
     expect(await ledger.corrections()).toHaveLength(1);
+    expect(tablesIn(card.thread!)).toHaveLength(1);
     expect(chat.calls("sendMessage").length + chat.calls("sendRichMessage").length).toBe(sends);
     expect(gemini.calls).toHaveLength(n);
     expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍", "👍"]);
@@ -756,11 +782,14 @@ describe("correcting a saved purchase by writing in its topic", () => {
   it("Confirm on a correction whose purchase changed since is refused", async () => {
     const card = await savedLunch();
     const fix = await offeredFix(card);
+    const table = changesIn(card.thread!);
     await sql("update transactions set notes = 'changed elsewhere'");
 
     await chat.tap(fix, "Confirm");
 
     expect(chat.acks().at(-1)).toBe(CORRECTION_STALE);
+    // Its rows are not recomputed: against the purchase as it is now, they would offer to undo the change made since.
+    expect(chat.current(table).text.split("\n")).toEqual(["Not applied", "This purchase changed since."]);
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.00", notes: "changed elsewhere" }]);
     expect(labels(chat.current(fix))).toEqual([]);
     expect(await ledger.corrections()).toMatchObject([{ status: "discarded" }]);
@@ -770,8 +799,10 @@ describe("correcting a saved purchase by writing in its topic", () => {
     await chat.inTopic(card.thread!).text("it was 14.50");
     expect(JSON.parse(gemini.lastUserText[0])).toMatchObject({ amount: "14.00", notes: "changed elsewhere" });
     const again = chat.last();
-    expect(again.text.split("\n").slice(0, 3)).toEqual(FIX_HEAD.slice(0, 3));
-    expect(again.text).not.toContain("Note:");
+    expect(again.text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
+    const fresh = changesIn(card.thread!);
+    expect(fresh.messageId).not.toBe(table.messageId);
+    expect(fresh.text.split("\n")).toEqual(TABLE_HEAD);
     await chat.tap(again, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.50", notes: "changed elsewhere" }]);
   });
@@ -779,15 +810,21 @@ describe("correcting a saved purchase by writing in its topic", () => {
   it("a reply after the purchase changed elsewhere while a correction card was open starts from the transaction as it is now", async () => {
     const card = await savedLunch();
     const fix = await offeredFix(card);
+    const table = changesIn(card.thread!);
+    const rich = chat.calls("sendRichMessage").length;
     await sql("update transactions set notes = 'changed elsewhere'");
 
     gemini.patch = { ...(golden("edit-amount").recorded as Extraction), notes: "changed elsewhere" };
     await chat.inTopic(card.thread!).text("it was 14.50");
 
     expect(JSON.parse(gemini.lastUserText[0])).toMatchObject({ amount: "14.00", notes: "changed elsewhere" });
+    // The superseded correction's table and card are both edited in place. The
+    // table's rows are the same, so Telegram answers "not modified": done, never resent.
+    expect(chat.calls("sendRichMessage")).toHaveLength(rich);
+    expect(takeTelegramRejections()).toEqual(["editMessageText: message is not modified"]);
+    expect(chat.current(table).text.split("\n")).toEqual(TABLE_HEAD);
     const again = chat.current(fix);
-    expect(again.text.split("\n").slice(0, 3)).toEqual(FIX_HEAD.slice(0, 3));
-    expect(again.text).not.toContain("Note:");
+    expect(again.text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
     expect((await ledger.corrections()).map((c) => c.status)).toEqual(["superseded", "pending"]);
     await chat.tap(again, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.50", notes: "changed elsewhere" }]);
@@ -834,6 +871,7 @@ describe("correcting a saved purchase by writing in its topic", () => {
 
     expect(answer.statusCode).toBe(200);
     expect(chat.acks().at(-1)).toBe("Couldn't save this correction: it no longer passes its checks. Reply again with the correction.");
+    expect(chat.current(changesIn(card.thread!)).text.split("\n")[0]).toBe("Not applied");
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.00" }]);
     expect(labels(chat.current(fix))).toEqual([]);
     expect(await ledger.corrections()).toMatchObject([{ status: "discarded" }]);
@@ -847,8 +885,13 @@ describe("correcting a saved purchase by writing in its topic", () => {
     await chat.inTopic(card.thread!).voice();
 
     const fix = chat.last();
+    const table = changesIn(card.thread!);
+    expect(table.rich).toBe(true);
+    expect(table.buttons).toEqual([]);
+    expect(chat.replies().filter((r) => r.thread === card.thread).slice(-2)).toEqual([table, fix]);
+    expect(table.text.split("\n")).toEqual(TABLE_HEAD);
     expect(fix.thread).toBe(card.thread);
-    expect(fix.text.split("\n").slice(0, 4)).toEqual(FIX_HEAD);
+    expect(fix.text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
     expect(labels(fix)).toEqual(["Confirm", "Discard"]);
   });
 
@@ -874,7 +917,7 @@ describe("correcting a saved purchase by writing in its topic", () => {
 
     const fix = chat.last();
     expect(gemini.calls).toHaveLength(n);
-    expect(fix.text.split("\n")[1]).toBe(`Date: ${shownDate("2026-10-25")} → ${shownDate("2026-10-24")}`);
+    expect(changesIn(card.thread!).text.split("\n")).toContain(`— | Date | ${shownDate("2026-10-25")} | ${shownDate("2026-10-24")}`);
     expect((await savedTx())[0].date).toBe("2026-10-25");
     expect(chat.reactions(chat.lastOwnMessage())).toEqual([]);
 
@@ -888,5 +931,70 @@ describe("correcting a saved purchase by writing in its topic", () => {
 
     await chat.tap(fix, "Confirm");
     expect((await savedTx())[0].date).toBe("2026-10-24");
+  });
+
+  it("if Telegram refuses the What's changing table, its plain lines go out, the correction card follows, and Confirm still retitles it", async () => {
+    const card = await savedLunch();
+    chat.failNextSends(1);
+
+    const fix = await offeredFix(card);
+
+    const table = changesIn(card.thread!);
+    expect(table.rich).toBeUndefined();
+    expect(table.text).toBe("✏️ What's changing\nAmount: $14.00 → $14.50\nSub · Amount: 14.00 → 14.50");
+    expect(chat.replies().filter((r) => r.thread === card.thread).slice(-2)).toEqual([table, fix]);
+    expect(fix.rich).toBe(true);
+    expect(labels(fix)).toEqual(["Confirm", "Discard"]);
+
+    // The rich retitle is refused too: the same message is edited to plain lines.
+    chat.failNextEdits(1);
+    await chat.tap(fix, "Confirm");
+
+    expect(chat.current(table).text).toBe("✅ Changed\nAmount: $14.00 → $14.50\nSub · Amount: 14.00 → 14.50");
+    expect(await ledger.transactions()).toMatchObject([{ amount: "14.50" }]);
+  });
+
+  it("a What's changing table that gets no answer is not resent, and the next reply sends a new one", async () => {
+    const card = await savedLunch();
+    const sends = chat.attempts("sendMessage") + chat.attempts("sendRichMessage");
+    chat.dropNextSends(1);
+
+    const fix = await offeredFix(card);
+
+    // One attempt at the table, none again, then the card.
+    expect(chat.attempts("sendMessage") + chat.attempts("sendRichMessage")).toBe(sends + 2);
+    expect(tablesIn(card.thread!)).toEqual([]);
+    expect(fix.text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
+    expect(labels(fix)).toEqual(["Confirm", "Discard"]);
+    expect(chat.reactions(chat.lastOwnMessage()).at(-1)).toBe("👍");
+
+    const rich = chat.calls("sendRichMessage").length;
+    gemini.patch = { ...(golden("edit-amount").recorded as Extraction), notes: "paid at the counter" };
+    await chat.inTopic(card.thread!).text("add a note: paid at the counter");
+
+    expect(chat.calls("sendRichMessage")).toHaveLength(rich + 1);
+    expect(tablesIn(card.thread!)).toHaveLength(1);
+    expect(changesIn(card.thread!).text.split("\n")).toContain(NOTE_ROW);
+    expect(chat.current(fix).text).toContain("paid at the counter");
+    expect(labels(chat.current(fix))).toEqual(["Confirm", "Discard"]);
+  });
+
+  it("if Telegram refuses the in-place edit of the What's changing table, a new one goes out and the old one is deleted", async () => {
+    const card = await savedLunch();
+    const fix = await offeredFix(card);
+    const old = changesIn(card.thread!);
+    chat.failNextEdits(1);
+    gemini.patch = { ...(golden("edit-amount").recorded as Extraction), notes: "paid at the counter" };
+
+    await chat.inTopic(card.thread!).text("add a note: paid at the counter");
+
+    const live = tablesIn(card.thread!).filter((r) => chat.exists(r));
+    expect(live).toHaveLength(1);
+    expect(live[0].messageId).not.toBe(old.messageId);
+    expect(live[0].text.split("\n")).toContain(NOTE_ROW);
+    expect(chat.current(fix).text).toContain("paid at the counter");
+
+    await chat.tap(chat.current(fix), "Confirm");
+    expect(chat.current(live[0]).text.split("\n")[0]).toBe("✅ Changed");
   });
 });

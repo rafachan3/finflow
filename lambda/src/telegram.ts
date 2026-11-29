@@ -176,21 +176,21 @@ export async function editMessageText(
 }
 
 /**
- * Replaces a card's body with a rich message. An edit without `reply_markup`
- * drops the keyboard, so the caller always passes it.
+ * Replaces a message's body with a rich message. An edit without
+ * `reply_markup` drops the keyboard, so a card's caller always passes it.
  */
 export async function editRichMessage(
   botToken: string,
   chatId: number,
   messageId: number,
   html: string,
-  replyMarkup: object,
+  replyMarkup?: object,
 ): Promise<void> {
   await postEdit(botToken, "editMessageText", {
     chat_id: chatId,
     message_id: messageId,
     rich_message: { html },
-    reply_markup: replyMarkup,
+    ...(replyMarkup !== undefined ? { reply_markup: replyMarkup } : {}),
   });
 }
 
