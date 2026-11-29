@@ -494,26 +494,26 @@ describe("a card in its own topic shows only Confirm and Discard", () => {
     return lines.slice(0, why < 0 ? undefined : why).at(-1);
   };
 
-  it("a card in its own topic has only Confirm and Discard, and says to write there", async () => {
+  it("a card in its own topic has only Confirm and Discard and no write-here line", async () => {
     const card = await lunchCard();
 
     expect(labels(card)).toEqual(["Confirm", "Discard"]);
-    expect(lastLine(card)).toBe("✏️ Write here to change anything");
+    expect(card.text).not.toContain("✏️");
     expect(card.buttons.map((b) => b.style)).toEqual(["success", "danger"]);
   });
 
-  it("a card with no date in its own topic has only Discard and asks for the date there, and a date written there brings Confirm", async () => {
+  it("a card with no date in its own topic has only Discard and says the date is missing, and a date written there brings Confirm", async () => {
     gemini.extract = golden("receipt-no-date").recorded;
     await chat.photo();
     const card = chat.last();
     expect(labels(card)).toEqual(["Discard"]);
-    expect(lastLine(card)).toBe("✏️ Write the date here to fix it");
+    expect(lastLine(card)).toBe("✗ date missing: send YYYY-MM-DD, Aug 10, or yesterday");
     const n = gemini.calls.length;
 
     await chat.inTopic(card.thread!).text("2026-10-20");
 
     expect(labels(chat.current(card))).toEqual(["Confirm", "Discard"]);
-    expect(lastLine(chat.current(card))).toBe("✏️ Write here to change anything");
+    expect(chat.current(card).text).not.toContain("✏️");
     expect(gemini.calls).toHaveLength(n);
   });
 

@@ -86,7 +86,7 @@ import {
   type Keyboard,
   type MentionTap,
 } from "./mentions.js";
-import { correctionChanges, correctionPreview, formatCard, formatCorrectionCard, WRITE_DATE, WRITE_HERE } from "./card.js";
+import { correctionChanges, correctionPreview, formatCard, formatCorrectionCard } from "./card.js";
 import { cardSeries, type CardSeries } from "./recurring-card.js";
 import { handleDigestTap, parseDigestTap } from "./recurring-digest.js";
 import { handleRecurringTap, answerPrompt, parseRecurringTap, savedKeyboard, sendRecurringList } from "./recurring-menu.js";
@@ -575,7 +575,7 @@ async function cardParts(
   opts: CardOpts = {},
 ): Promise<{ html: string; plain: string; keyboard: ReturnType<typeof reviewKeyboard> }> {
   const { confirm } = previewOffer(extraction, checks);
-  // Only a card in its purchase's own topic says to write there; a lookup error keeps the full keyboard.
+  // Only a card in its purchase's own topic drops Edit and Fix date; a lookup error keeps the full keyboard.
   let inTopic = false;
   if (opts.thread !== undefined) {
     try {
@@ -584,7 +584,6 @@ async function cardParts(
       console.error("card topic lookup error", err);
     }
   }
-  const write = inTopic ? (confirm ? WRITE_HERE : WRITE_DATE) : undefined;
   let duplicates: string[] = [];
   try {
     duplicates = duplicateWarnings(await findDuplicates(ingestionId));
@@ -619,8 +618,8 @@ async function cardParts(
   // A warning or hint only adds a line; Confirm still follows the checks alone.
   const shown = { ...checks, warnings: [...checks.warnings, ...dates, ...duplicates] };
   return {
-    html: formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined, write),
-    plain: formatPreview(extraction, shown, opts.position, hint, series ?? undefined, write),
+    html: formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined),
+    plain: formatPreview(extraction, shown, opts.position, hint, series ?? undefined),
     keyboard: reviewKeyboard(ingestionId, { confirm, series: series ?? undefined, inTopic }),
   };
 }
@@ -1603,7 +1602,7 @@ async function handleCorrectionTap(
   }
   if (r.savedCardMessageId !== null) {
     const series = r.seriesName ? { name: r.seriesName, note: null } : undefined;
-    const html = formatCard(r.extraction, { ok: true, errors: [], warnings: [] }, todayToronto(), undefined, undefined, series, WRITE_HERE);
+    const html = formatCard(r.extraction, { ok: true, errors: [], warnings: [] }, todayToronto(), undefined, undefined, series);
     try {
       await editRichMessage(botToken, chatId, r.savedCardMessageId, html, savedCardKeyboard());
     } catch (err) {

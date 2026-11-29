@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { correctionChanges, correctionPreview, formatCard, formatCorrectionCard, WRITE_HERE } from "../src/card.js";
+import { correctionChanges, correctionPreview, formatCard, formatCorrectionCard } from "../src/card.js";
 import type { CheckResult, Extraction } from "../src/extraction.js";
 
 const TODAY = "2026-11-27";
@@ -113,12 +113,10 @@ describe("formatCard", () => {
     expect(out).not.toContain("✓");
   });
 
-  it("ends with the line that says to write in the topic, escaped", () => {
-    expect(formatCard(acme, ok, TODAY, undefined, undefined, undefined, WRITE_HERE).endsWith(
-      "<p>✓ 6.99 + 89.99 = 96.98 · ✓ categories · ✓ buckets</p><p>✏️ Write here to change anything</p>" + WHY,
-    )).toBe(true);
-    expect(formatCard(acme, ok, TODAY, undefined, undefined, undefined, "a < b & c")).toContain("<p>a &lt; b &amp; c</p>" + WHY);
-    expect(formatCard(acme, ok, TODAY).endsWith("✓ buckets</p>" + WHY)).toBe(true);
+  it("no card says to write here: it ends with its checks line", () => {
+    const out = formatCard(acme, ok, TODAY);
+    expect(out.endsWith("✓ buckets</p>" + WHY)).toBe(true);
+    expect(out).not.toContain("✏️");
   });
 
   it("shows the year only for another year, says no date when the date is missing, and labels one of several cards", () => {
@@ -155,7 +153,7 @@ describe("correction card", () => {
       ),
     ).toBe(true);
     expect(html).toContain("recurring: Internet bill");
-    expect(html.endsWith("<p>✏️ Write here to change anything</p>" + WHY)).toBe(true);
+    expect(html.endsWith("✓ buckets</p>" + WHY)).toBe(true);
     expect(correctionPreview(acme, ok, ["Amount: $95.98 → $96.98"]).split("\n")[0]).toBe("✏️ Correcting the saved purchase");
   });
 });

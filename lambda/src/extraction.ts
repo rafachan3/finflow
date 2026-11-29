@@ -679,7 +679,6 @@ export function formatPreview(
   position?: { index: number; count: number },
   hint?: string,
   series?: { name: string; note: string | null },
-  write?: string,
 ): string {
   const lines: string[] = [];
   const title =
@@ -755,5 +754,5 @@ export function formatPreview(
 
   const text = lines.join("\n");
   const body = text.length <= 4000 ? text : `${text.slice(0, 3900)}\n…truncated`;
-  return write ? `${body}\n${write}` : body;
+  return body;
 }
