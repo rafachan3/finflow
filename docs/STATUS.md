@@ -767,6 +767,10 @@ What changes for the owner:
 Open follow-up: `nudge.ts` marks a digest run failed on any `TelegramError`,
 including a 5xx that may follow delivery.
 
+Fixed after Stage 2 (2026-11-28): a saved Edit correction whose corrected card
+cannot be sent is logged and gets 👍, not "Couldn't apply that" and 😢;
+`/pending` recovers the card (DECISIONS.md 2026-11-28, second entry).
+
 Next: Stage 3 (corrections by reply).
 
 ## Gemini deadline (2026-11-27, merged as #198 `32722da`; the tap fix as #199 `e3df2bb`)

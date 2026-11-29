@@ -422,7 +422,12 @@ async function handleAwaitingEdit(
       return ok("ok");
     }
 
-    await sendCorrectedCard(config.botToken, chatId, awaiting, extraction, checks, thread);
+    try {
+      await sendCorrectedCard(config.botToken, chatId, awaiting, extraction, checks, thread);
+    } catch (err) {
+      // The correction is saved: a "Couldn't apply" reply would make the owner retype it as a new purchase. /pending brings the card back.
+      console.error("card send error", err);
+    }
     await react(config.botToken, message, DONE);
     return ok("ok");
   } catch (err) {

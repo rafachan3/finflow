@@ -4072,3 +4072,25 @@ a title, a details line, an item table and a checks line), built by
   card, so it is rich.
 - **Accounts show whenever either side is set (F14):** `from → to`, with
   `chequing` for the side left out.
+
+---
+
+## 2026-11-28: A saved correction is never reported as failed because its card did not send
+
+`handleAwaitingEdit` caught every error after `applyIngestionEdit`, so a
+corrected card that Telegram refused or never answered got "Couldn't apply
+that. Try again." and 😢, though the row was already `pending` with the
+correction. A retyped correction then read as a new purchase, and Keep as is
+answered "already handled". Found in the Stage 2 review; it predates Stage 2.
+
+- **Mirror `offerEvents`:** once the edit is applied, a card-send error is
+  logged (`card send error`) and the turn ends with 👍, the reaction rule of
+  2026-11-27 (👍 when anything was saved). No failure reply is sent.
+  `/pending` brings back a card that never arrived.
+- **Only the send is covered:** errors before the edit is applied (Gemini, the
+  checks, the database) keep today's "Couldn't apply" reply. The topic lookups
+  inside `sendCorrectedCard` already log their own errors, so a lost database
+  connection cannot reach the new catch; the 500 path of 2026-11-27 is unchanged.
+- **Ruled out:** a resend of the card as plain text (a send with no answer may
+  have arrived, as for the rich card on 2026-11-28).
+
