@@ -73,6 +73,7 @@ describe("the confirmation card", () => {
 
     const lines = chat.last().text.split("\n");
     const why = lines.indexOf("Why these buckets");
+    expect(why).toBeGreaterThan(0);
     const reason = "default bucket for Groceries has no hint";
     expect(lines.slice(0, why).filter((l) => l.includes(reason))).toEqual([]);
     const items = (await sql<{ extraction: { items: { bucket_why?: string }[] } }>("select extraction from ingestions"))[0]!.extraction.items;
@@ -80,6 +81,18 @@ describe("the confirmation card", () => {
     expect(withReason.length).toBeGreaterThan(0);
     expect(lines.slice(why + 1).filter((l) => l.includes(reason))).toHaveLength(withReason.filter((i) => i.bucket_why === reason).length);
     expect(lines.slice(why + 1).filter((l) => / · (needs|wants): /.test(l))).toHaveLength(withReason.length);
+  });
+
+  it("a plain fallback card keeps Gemini's bucket reasons under their items", async () => {
+    const receipt = golden("receipt-line-tag");
+    gemini.extract = receipt.recorded;
+    chat.failNextSends(1);
+    await chat.photo((receipt.input as { caption: string }).caption);
+
+    const plain = chat.last();
+    expect(plain.rich).toBeUndefined();
+    expect(plain.text.split("\n")).toContain("  default bucket for Groceries has no hint");
+    expect(plain.text).not.toContain("Why these buckets");
   });
 
   it("an income card and a transfer card show no item table", async () => {

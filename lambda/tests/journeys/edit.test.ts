@@ -116,6 +116,7 @@ describe("correcting a card with Edit", () => {
     expect(fixed.text.split("\n")).toContain(
       "Sub | 14.50 | Takeout / Quick Service › Meals & Prepared Food | needs",
     );
+    expect(fixed.text.split("\n")).toContain("Sub · needs: owner says it is a need");
 
     await chat.tap(fixed, "Confirm");
     expect(await ledger.items()).toMatchObject([{ bucket: "needs" }]);
