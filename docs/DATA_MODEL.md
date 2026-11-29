@@ -805,8 +805,10 @@ bump when SSM rules change.
 - A not-a-duplicate acknowledgement names two different transactions, the
   smaller id first, once per pair (check constraint, primary key), and goes
   when either transaction is deleted (cascade).
-- A transaction changes after it is saved only because a human pressed
-  Confirm on a `transaction_corrections` row for it, and that Confirm writes
-  only that transaction, with the same id. At most one correction per
+- A correction changes a saved transaction only when a human presses Confirm
+  on its `transaction_corrections` row, and that Confirm writes only that
+  transaction, with the same id. Merchant review is the other writer: it
+  sets `merchant_id` on a transaction that has none (`/addmerchant`'s
+  auto-link and the mention review's Link selected). At most one correction per
   transaction is pending (partial unique index).
 - Migrations are never edited after merge; correct forward with a new one.
