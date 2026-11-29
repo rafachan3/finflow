@@ -2,7 +2,7 @@
 
 Living state of the project. Read this first; update it whenever work lands.
 
-**Last updated:** 2026-11-27
+**Last updated:** 2026-11-28
 **Current phase:** Phase 5 (Grafana) under way: D (This month) merged as #137 and applied 2026-11-09; feedback round 1 merged as #140 and applied 2026-11-10; round 2 (income in money, Trends dashboard, no time picker) merged as #141 and applied 2026-11-10; round 3 (unallocated cash, shorter tooltips, Trends grown to three panels) merged as #143 and applied 2026-11-10; round 4 (leaner cards, Trends at six panels) merged as #145 and applied 2026-11-10, waiting for the owner's look; the nightly now builds models on one thread (deadlock fix, DECISIONS 2026-11-15); round 5 (one income-and-buckets chart, per-bucket category tables, Ledger v1 with click-through) merged as #151 (`249efd3`) and applied 2026-11-15; round 6 (denser layouts, recurring, merchants, largest purchases, Ledger period) merged as #157 (`69d41fa`) and applied 2026-11-15; round 7 (design review fixes, weekday and pay-cycle views, recurring commitments, fuller Ledger; the Review dashboard is dropped) merged as #159 (`f6d49a6`) and applied 2026-11-16; round 8 (income line joined again, merchant and venue kept apart, Ledger periods and category table, plus three new dashboards: Tags and merchants, Income and financial future, Reliance on others) merged as #161, #162, #165, #166 (migration 0024, pushed, `dbt-nightly` dispatched and green), #167 and #168 (`6728598`) and applied 2026-11-16, waiting for the owner's look. **Owner step:** mark the support source in the database (`update income_sources set is_support = true where name = ...`); until then Reliance on others shows support as zero. **Next:** the owner's feedback on round 8. "Needs attention" is on hold until the owner rules (the recommendation is not to build it): on 2026-11-16 it would have listed nothing (nightly ledger health: no warnings, no future-dated entries), and of the 35 pairs the duplicate test first raised one was a real duplicate; the nightly ledger-health issue already covers it
 
 ## Phase progress
@@ -741,10 +741,11 @@ Next: Stage 3 (a text in a purchase topic
 becomes a correction; `findIngestionByThread` and `ingestions.card_message_id`
 are already filled for every card sent after Stage 1).
 
-## Telegram topics, Stage 2 (built 2026-11-27, not deployed)
+## Telegram topics, Stage 2 (built 2026-11-28, not deployed)
 
 Branch `feat/telegram-rich-card`; it deploys when the PR merges. No migration,
-no infra, goldens unchanged at 20. DECISIONS.md has the 2026-11-27 entries;
+no infra, goldens unchanged at 20. DECISIONS.md has the 2026-11-27 reaction entry
+and the 2026-11-28 rich-card entry;
 Telegram facts and live results are in the untracked notes
 `docs/superpowers/research/2026-11-24-telegram-card-ux.md` ("Live results
 (Stage 2 build, 2026-11-27)") and
@@ -752,9 +753,11 @@ Telegram facts and live results are in the untracked notes
 
 What changes for the owner:
 - A message the bot sends to Gemini (photo, voice, text purchase, Edit
-  correction) gets 👀, then 👍 when its card or answer is out, or 😢 after a
-  final failure reply. Best effort with a 2 s cap; reactions do not notify,
-  and offline only the latest one shows.
+  correction) gets 👀, then 👍 when anything was saved (its card normally
+  out), or 😢 when nothing was, after the final failure reply. Best effort
+  with a 2 s cap, cut to the Lambda's time left so the closing reaction never
+  eats the reply margin; reactions do not notify, and offline only the latest
+  one shows.
 - Confirm is green, Discard red, and Edit comes before Fix date.
 - A saved purchase's card is a rich message (Variant A table). The plain card
   goes out only if Telegram refuses it with a 4xx; a 5xx or no answer sends
@@ -766,7 +769,7 @@ including a 5xx that may follow delivery.
 
 Next: Stage 3 (corrections by reply).
 
-## Gemini deadline (branch `fix/gemini-deadline`, 2026-11-27, not merged)
+## Gemini deadline (2026-11-27, merged as #198 `32722da`; the tap fix as #199 `e3df2bb`)
 
 Fix for the 2026-11-26 queue stall: each Gemini attempt aborts before the
 Lambda's deadline, a hang fails over to Flash-Lite, and out of time the bot
