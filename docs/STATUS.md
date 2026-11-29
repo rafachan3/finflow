@@ -768,6 +768,10 @@ Follow-up closed (2026-11-28): `nudge.ts` now marks a digest run failed only
 on a 4xx; a 5xx is left `claimed` like no answer, so a retry never repeats a
 digest that may have arrived (DECISIONS 2026-11-28, digest).
 
+Fixed after Stage 2 (2026-11-28): a saved Edit correction whose corrected card
+cannot be sent is logged and gets 👍, not "Couldn't apply that" and 😢;
+`/pending` recovers the card (DECISIONS.md 2026-11-28, second entry).
+
 Next: Stage 3 (corrections by reply).
 
 ## Gemini deadline (2026-11-27, merged as #198 `32722da`; the tap fix as #199 `e3df2bb`)

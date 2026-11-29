@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { clock, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL, GEMINI_MODEL, REASK_BUDGET_MS } from "../../src/gemini.js";
 import { golden } from "../golden/golden.js";
 import { sql } from "../integration/db-helpers.js";
-import { chat, gemini, labels, ledger, shownDate, useJourneys, whileGeminiHangs } from "./harness.js";
+import { chat, gemini, labels, ledger, shownDate, takeTelegramRejections, useJourneys, whileGeminiHangs } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
   const { journeyConfig } = await import("./harness.js");
@@ -168,6 +168,38 @@ describe("correcting a card with Edit", () => {
     await chat.tap(chat.last(), "Keep as is");
     expect(chat.last().text).toContain(line);
     expect(chat.last().text).not.toContain("Other shopping");
+  });
+
+  it.each([
+    ["gets no answer", () => chat.dropNextSends(1)],
+    ["is answered with a 502", () => chat.failNextSends(1, 502)],
+  ])("a corrected card whose send %s does not say the correction failed, and /pending brings the card back", async (_, breakSend) => {
+    const card = await lunchCard();
+    await chat.tap(card, "Edit");
+    gemini.patch = golden("edit-amount").recorded;
+    breakSend();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const answer = await chat.text("it was 14.50");
+      expect(answer.statusCode).toBe(200);
+      expect(error).toHaveBeenCalledWith("card send error", expect.anything());
+    } finally {
+      error.mockRestore();
+    }
+
+    // The correction is saved: nothing told the owner it failed.
+    expect(chat.last().text).toBe(ASK_EDIT);
+    expect(chat.replies().map((r) => r.text)).not.toContain("Couldn't apply that. Try again.");
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍"]);
+    expect(await ledger.ingestions()).toMatchObject([{ status: "pending" }]);
+
+    await chat.text("/pending");
+    // /pending also retires the card the Edit tap already stripped; Telegram refuses that, best effort.
+    expect(takeTelegramRejections()).toEqual(["editMessageReplyMarkup: message is not modified"]);
+    const resent = chat.replies().filter((r) => r.rich).at(-1);
+    expect(resent?.text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+    await chat.tap(resent!, "Confirm");
+    expect(await ledger.transactions()).toMatchObject([{ amount: "14.50" }]);
   });
 
   it("Keep as is on an edit wait resends the Confirm card without Gemini", async () => {
