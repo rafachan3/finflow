@@ -4248,3 +4248,8 @@ replying to its card, used to start a new purchase. Now it corrects the open one
   its message. Building on it would have reverted the change on Confirm.
   Ruled out: refusing the reply (an extra step for the owner) and
   discarding the stale card first (a second card message in the topic).
+- **`/addmerchant` links a purchase by its merchant as saved** (final
+  review, 2026-11-29): the latest confirmed correction's merchant, else the
+  extraction's. The name a re-read of its media found counts only while the
+  saved merchant is still the one first read, so a merchant corrected away
+  is never linked back without a card.

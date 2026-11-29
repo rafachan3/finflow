@@ -743,6 +743,21 @@ describe("correcting a saved purchase by writing in its topic", () => {
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.50", notes: "changed elsewhere" }]);
   });
 
+  it("/addmerchant links a corrected purchase by its corrected merchant, never by the one first read", async () => {
+    const card = await savedLunch();
+    gemini.patch = { ...(golden("edit-amount").recorded as Extraction), merchant: "Deli Corner" };
+    await chat.reply(card, "it was 14.50 at Deli Corner");
+    await chat.tap(chat.last(), "Confirm");
+    // A name read off a photo is the first reading too.
+    await sql("update ingestions set media_merchant = 'Sandwich Shop'");
+
+    await chat.text("/addmerchant Sandwich Shop");
+    expect(await ledger.transactions()).toMatchObject([{ amount: "14.50", merchant: null }]);
+
+    await chat.text("/addmerchant Deli Corner");
+    expect(await ledger.transactions()).toMatchObject([{ amount: "14.50", merchant: "Deli Corner" }]);
+  });
+
   it("a refusal whose reply Telegram refuses still answers 200", async () => {
     const card = await savedLunch();
     gemini.patch = (await extractions())[0];

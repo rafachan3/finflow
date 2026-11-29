@@ -183,9 +183,12 @@ export async function addMerchant(
          AND (
            EXISTS (
              SELECT 1 FROM ingestions i
+             -- As saved, so a merchant a confirmed correction changed is never linked back.
+             CROSS JOIN LATERAL (SELECT ${SAVED_EXTRACTION("t.id", "i.extraction")}->>'merchant' AS merchant) saved
              WHERE i.transaction_id = t.id
-               AND (${NAMES_MERCHANT("target", "i.extraction->>'merchant'")}
-                    OR ${NAMES_MERCHANT("target", "i.media_merchant")})
+               AND (${NAMES_MERCHANT("target", "saved.merchant")}
+                    OR (saved.merchant IS NOT DISTINCT FROM i.extraction->>'merchant'
+                        AND ${NAMES_MERCHANT("target", "i.media_merchant")}))
            )
            OR (
              NOT EXISTS (SELECT 1 FROM ingestions i WHERE i.transaction_id = t.id)
