@@ -1468,6 +1468,26 @@ describe("corrections", () => {
     expect(await corrections()).toEqual([{ status: "pending", card: null }]);
   });
 
+  it("an open correction made before its transaction changed elsewhere is no base for the next one", async () => {
+    const p = await savedPurchase(835, oneLine);
+    const open = await current(p);
+    await offered(p, 935, (e) => ({ ...e, notes: "for the office" }));
+    await sql("UPDATE transactions SET notes = 'changed elsewhere' WHERE id = $1", [p.transactionId]);
+
+    expect((await db.findSavedPurchase(p.ingestionId))?.pending).toBeNull();
+    expect(await offer(p, 936, (e) => e, { ...open, notes: "for the office" })).toBe("changed");
+    const next = await offer(p, 937, (e) => ({ ...e, amount: "14.00", items: [{ ...e.items[0], amount: "14.00" }] }));
+    expect(next).toEqual({ id: expect.any(String), cardMessageId: null });
+    expect(await corrections()).toEqual([
+      { status: "superseded", card: null },
+      { status: "pending", card: null },
+    ]);
+    const confirmed = await db.confirmCorrection((next as { id: string }).id);
+    expect(confirmed).not.toBe("stale");
+    const [row] = await sql<{ amount: string; notes: string }>("select amount::text, notes from transactions");
+    expect(row).toEqual({ amount: "14.00", notes: "changed elsewhere" });
+  });
+
   it("Confirm refuses a correction whose transaction changed since it was offered", async () => {
     const p = await savedPurchase(840, oneLine);
     const id = await offered(p, 940, (e) => ({ ...e, amount: "14.00", items: [{ ...e.items[0], amount: "14.00" }] }));

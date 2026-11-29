@@ -726,6 +726,23 @@ describe("correcting a saved purchase by writing in its topic", () => {
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.50", notes: "changed elsewhere" }]);
   });
 
+  it("a reply after the purchase changed elsewhere while a correction card was open starts from the transaction as it is now", async () => {
+    const card = await savedLunch();
+    const fix = await offeredFix(card);
+    await sql("update transactions set notes = 'changed elsewhere'");
+
+    gemini.patch = { ...(golden("edit-amount").recorded as Extraction), notes: "changed elsewhere" };
+    await chat.inTopic(card.thread!).text("it was 14.50");
+
+    expect(JSON.parse(gemini.lastUserText[0])).toMatchObject({ amount: "14.00", notes: "changed elsewhere" });
+    const again = chat.current(fix);
+    expect(again.text.split("\n").slice(0, 3)).toEqual(FIX_HEAD.slice(0, 3));
+    expect(again.text).not.toContain("Note:");
+    expect((await ledger.corrections()).map((c) => c.status)).toEqual(["superseded", "pending"]);
+    await chat.tap(again, "Confirm");
+    expect(await ledger.transactions()).toMatchObject([{ amount: "14.50", notes: "changed elsewhere" }]);
+  });
+
   it("a refusal whose reply Telegram refuses still answers 200", async () => {
     const card = await savedLunch();
     gemini.patch = (await extractions())[0];

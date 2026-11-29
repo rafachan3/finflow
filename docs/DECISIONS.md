@@ -4241,3 +4241,10 @@ replying to its card, used to start a new purchase. Now it corrects the open one
   drift) is refused and closed, so a tap never loops; other errors leave it
   pending for another tap.
 
+- **An open card made before a change elsewhere is no base** (final review,
+  2026-11-29). Another reply builds on the open card only while the
+  transaction still matches that card's snapshot; otherwise it starts from
+  the transaction as it is now and still supersedes the card, taking over
+  its message. Building on it would have reverted the change on Confirm.
+  Ruled out: refusing the reply (an extra step for the owner) and
+  discarding the stale card first (a second card message in the topic).

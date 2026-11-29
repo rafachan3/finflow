@@ -1370,14 +1370,22 @@ export type SavedPurchase = SavedRow & {
   pending: { id: string; extraction: Extraction; cardMessageId: number | null } | null;
 };
 
-/** A confirmed purchase as last saved, with its open correction; null when the ingestion is not confirmed. */
+/**
+ * The open correction of transaction `id`, while the transaction is still as it
+ * was when the correction was offered. One made before a change elsewhere is no
+ * base for the next reply: built on, it would undo that change on Confirm.
+ */
+const OPEN_FRESH = (id: string) =>
+  `transaction_id = ${id} AND status = 'pending' AND before IS NOT DISTINCT FROM ${SNAPSHOT(id)}`;
+
+/** A confirmed purchase as last saved, with its open correction (none when it is stale); null when the ingestion is not confirmed. */
 export async function findSavedPurchase(ingestionId: string): Promise<SavedPurchase | null> {
   const db = await getPool();
   const row = await savedRow(db, ingestionId);
   if (!row) return null;
   const open = await db.query<{ id: string; extraction: Extraction; cardMessageId: number | null }>(
     `SELECT id, extraction, card_message_id AS "cardMessageId"
-     FROM transaction_corrections WHERE transaction_id = $1 AND status = 'pending'`,
+     FROM transaction_corrections WHERE ${OPEN_FRESH("$1")}`,
     [row.transactionId],
   );
   return { ...row, pending: open.rows[0] ?? null };
@@ -1442,7 +1450,7 @@ export async function offerCorrection(
       // Compared as jsonb, so key order and spacing never count as a change.
       const current = await client.query<{ changed: boolean }>(
         `SELECT coalesce(
-           (SELECT extraction FROM transaction_corrections WHERE transaction_id = $1 AND status = 'pending'),
+           (SELECT extraction FROM transaction_corrections WHERE ${OPEN_FRESH("$1")}),
            $2::jsonb
          ) IS DISTINCT FROM $3::jsonb AS changed`,
         [offer.transactionId, JSON.stringify(saved.saved), JSON.stringify(offer.base)],
