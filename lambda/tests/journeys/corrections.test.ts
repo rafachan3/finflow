@@ -425,6 +425,51 @@ describe("correcting an unsaved card by writing in its topic", () => {
     expect(after[1]).toEqual(before[1]);
   });
 
+  it("a correction reply Telegram refuses, in a topic holding two or on an unsaved card, still answers 200", async () => {
+    gemini.extract = golden("two-stores").recorded;
+    chat.refuseNextTopicCreates(1);
+    await chat.text("3 at Dollar Corner and 5 at Acme Mart Pharmacy");
+    takeTelegramRejections();
+    const [first] = chat.replies().filter((r) => r.rich);
+    const before = await extractions();
+    const replies = chat.replies().length;
+
+    chat.failNextSends(1);
+    let attempts = chat.attempts("sendMessage");
+    const two = await chat.inTopic(first.thread!).text("it was 3.50");
+    expect(two.statusCode).toBe(200);
+    expect(chat.attempts("sendMessage")).toBe(attempts + 1);
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual([]);
+
+    const [event] = (golden("two-stores").recorded as { events: Extraction[] }).events;
+    gemini.patch = { ...event, date: before[0].date, amount: "99.00" };
+    chat.failNextSends(1);
+    attempts = chat.attempts("sendMessage");
+    const failed = await chat.reply(first, "it was 99");
+    expect(failed.statusCode).toBe(200);
+    // Only the preview was tried: no second "Couldn't apply that" reply for a send that failed.
+    expect(chat.attempts("sendMessage")).toBe(attempts + 1);
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "😢"]);
+    expect(chat.replies()).toHaveLength(replies);
+    expect(await extractions()).toEqual(before);
+  });
+
+  it("a date written alone whose taxonomy cannot be read says so and answers 200", async () => {
+    const card = await lunchCard();
+    await sql("alter table item_types rename to item_types_gone");
+    let answer;
+    try {
+      answer = await chat.inTopic(card.thread!).text("2026-10-20");
+    } finally {
+      await sql("alter table item_types_gone rename to item_types");
+    }
+
+    expect(answer.statusCode).toBe(200);
+    expect(lastIn(card.thread!).text).toBe("Couldn't apply that. Try again.");
+    expect((await extractions())[0].date).toBe("2026-10-25");
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual([]);
+  });
+
   it("while a card waits for a date, a text in another purchase's topic corrects that purchase", async () => {
     gemini.extract = golden("receipt-no-date").recorded;
     await chat.photo();

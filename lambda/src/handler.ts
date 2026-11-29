@@ -730,7 +730,7 @@ async function correctUnsaved(
     checks = validateExtraction(next, taxonomy);
     if (!previewOffer(next, checks).persist) {
       // The card above keeps its buttons; this preview only shows what was wrong.
-      await sendMessage(config.botToken, chatId, formatPreview(next, checks), undefined, { thread });
+      await replyInTopic(config.botToken, chatId, formatPreview(next, checks), thread);
       await react(config.botToken, message, FAILED);
       return ok("ok");
     }
@@ -762,7 +762,7 @@ async function correctUnsaved(
     }
   } catch (err) {
     console.error("correction error", err);
-    await sendMessage(config.botToken, chatId, failureReply(err, "Couldn't apply that. Try again."), undefined, { thread });
+    await replyInTopic(config.botToken, chatId, failureReply(err, "Couldn't apply that. Try again."), thread);
     await react(config.botToken, message, FAILED);
     return ok("ok");
   }
@@ -791,9 +791,16 @@ async function fixDateByReply(
 ): Promise<APIGatewayProxyResultV2> {
   const chatId = update.message!.chat.id;
   const next: Extraction = { ...owner.extraction, date, date_source: "fix", correction_update_id: update.update_id };
-  const checks = validateExtraction(next, await loadTaxonomy());
+  let checks: CheckResult;
+  try {
+    checks = validateExtraction(next, await loadTaxonomy());
+  } catch (err) {
+    console.error("correction error", err);
+    await replyInTopic(config.botToken, chatId, failureReply(err, "Couldn't apply that. Try again."), thread);
+    return ok("ok");
+  }
   if (!checks.ok) {
-    await sendMessage(config.botToken, chatId, formatPreview(next, checks), undefined, { thread });
+    await replyInTopic(config.botToken, chatId, formatPreview(next, checks), thread);
     return ok("ok");
   }
   if (!(await applyIngestionCorrection(owner.id, owner.extraction, next))) {
@@ -1487,7 +1494,7 @@ async function handleMessage(
   const target = await correctionTarget(message, update.update_id);
   if (target === "two") {
     // No reaction: nothing went to Gemini.
-    await sendMessage(config.botToken, message.chat.id, TOPIC_HAS_TWO, undefined, { thread });
+    await replyInTopic(config.botToken, message.chat.id, TOPIC_HAS_TWO, thread!);
     return ok("ok");
   }
   if (target?.status === "confirmed") {
