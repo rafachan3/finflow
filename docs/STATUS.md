@@ -826,8 +826,10 @@ Next: the opus-level review, then the migration push and merge.
 Branch `feat/card-readability`; the code deploys when the PR merges.
 Commits `32bfe00`, `b82e756`, `b0fe098`, `d4570bc`. **Migration 0029**
 (`20261130000029_correction_changes_message.sql`, a column remembering a
-correction's What's changing message) was applied to production by the chief of
-staff before merge. No infra, dbt or golden change.
+correction's What's changing message) is applied to production before merge: the
+chief of staff runs `supabase db push --dry-run`, then `supabase db push`, so it
+is true once the PR is merged. The deployed Lambda names the column, so the push
+must come first. No infra, dbt or golden change.
 
 What changes for the owner:
 - Bucket reasons leave the item rows. They sit in one collapsed "Why these
@@ -847,7 +849,7 @@ inline keyboard did not show on the phone); REASONS = collapsed block (Telegram
 rich HTML has no footnote syntax); the table keeps its headers (a small
 sideways scroll was judged acceptable). A retitle edit needs no `reply_markup`.
 
-Not yet checked: the live phone look at the merged build.
+Checked live on the test bot, by script: a rich edit that carries `<details>` is accepted. No owner step is outstanding.
 
 ## Gemini deadline (2026-11-27, merged as #198 `32722da`; the tap fix as #199 `e3df2bb`)
 
