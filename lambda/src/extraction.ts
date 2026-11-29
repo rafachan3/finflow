@@ -78,6 +78,8 @@ export type Extraction = {
   /** `bucket` only on rows from before 2026-10-28. */
   usage?: { extractor?: TokenUsage; bucket?: TokenUsage };
   meta?: ExtractionMeta;
+  /** The update id of the last correction applied by reply; a resend of it, or of an older update, is not applied again. */
+  correction_update_id?: number;
 };
 
 export type TaxonomySnapshot = {

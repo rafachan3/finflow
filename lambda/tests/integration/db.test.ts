@@ -412,6 +412,25 @@ describe("waiting for a date or a correction", () => {
   });
 });
 
+describe("applyIngestionCorrection", () => {
+  it("replaces a pending row's extraction only when it still holds the base", async () => {
+    const base = expense();
+    const [a] = await save(320, base);
+    const description = async () =>
+      (await sql<{ d: string }>("select extraction->>'description' as d from ingestions where id = $1", [a]))[0].d;
+
+    await expect(db.applyIngestionCorrection(a, base, expense({ description: "fixed" }))).resolves.toBe(true);
+    expect(await description()).toBe("fixed");
+
+    await expect(db.applyIngestionCorrection(a, base, expense({ description: "again" }))).resolves.toBe(false);
+    expect(await description()).toBe("fixed");
+
+    const [b] = await save(321, base);
+    await db.confirmIngestion(b);
+    await expect(db.applyIngestionCorrection(b, base, expense({ description: "late" }))).resolves.toBe(false);
+  });
+});
+
 describe("listPendingIngestions", () => {
   async function saveFrom(chatId: number, updateId: number, ...events: Extraction[]) {
     const rawPayload = { update_id: updateId, message: { chat: { id: chatId } } };

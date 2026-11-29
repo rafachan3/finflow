@@ -17,6 +17,7 @@ import {
 import { getConfig } from "./config.js";
 import {
   addMerchant,
+  applyIngestionCorrection,
   applyIngestionDate,
   applyIngestionEdit,
   confirmIngestion,
@@ -43,6 +44,8 @@ import {
   findSharingIngestion,
   registerUtilityTopic,
   takeStaleUtilityTopics,
+  topicHasGuest,
+  type ThreadOwner,
 } from "./db.js";
 import {
   alreadyHandled,
@@ -90,6 +93,7 @@ import {
   editForumTopic,
   editMessageReplyMarkup,
   editMessageText,
+  editRichMessage,
   esc,
   largestPhotoFileId,
   retireTopic,
@@ -119,7 +123,7 @@ type TelegramMessage = {
   document?: unknown;
   /** Unix seconds. */
   date?: number;
-  reply_to_message?: { text?: string; date?: number; from?: { is_bot?: boolean } };
+  reply_to_message?: { message_id?: number; text?: string; date?: number; from?: { is_bot?: boolean } };
   /** The topic the message is in; none in the main view or before topics. */
   message_thread_id?: number;
   is_topic_message?: boolean;
@@ -162,6 +166,11 @@ const BUSY_WAITING =
   "Another card is waiting for a date or correction. Send it, or tap Keep as is / Discard on the waiting prompt, then try again.";
 
 const NOTHING_PENDING = "No pending cards.";
+
+const TOPIC_HAS_TWO =
+  "This topic holds two purchases, so I can't tell which one to change. Reply to its first card to change that one; the other card has its own Edit button.";
+const CARD_CHANGED = "That card changed while I was reading your message. Send the change again.";
+const HEARD_NOTHING = "I couldn't hear a correction in that voice note. Try again, or type it.";
 
 const GEMINI_OVERLOADED =
   "Gemini is overloaded right now. Send it again in a minute.";
@@ -393,15 +402,19 @@ async function handleAwaitingEdit(
   try {
     const today = todayToronto();
     const taxonomy = await loadTaxonomy();
-    const extraction = await patchExtraction({
-      from,
-      apiKey: config.geminiApiKey,
-      current: awaiting.extraction,
-      correction: text,
-      taxonomy,
-      bucketRules: config.bucketRules,
-      today,
-    });
+    const extraction: Extraction = {
+      ...(await patchExtraction({
+        from,
+        apiKey: config.geminiApiKey,
+        current: awaiting.extraction,
+        correction: text,
+        taxonomy,
+        bucketRules: config.bucketRules,
+        today,
+      })),
+      // The patch rebuilds the object; without this a late resend of a correction by reply would apply again.
+      correction_update_id: awaiting.extraction.correction_update_id,
+    };
     const checks = validateExtraction(extraction, taxonomy);
     if (!previewOffer(extraction, checks).persist) {
       await sendMessage(
@@ -602,6 +615,153 @@ async function sendCard(
   } catch (err) {
     // The card is out; without its id only a later topic lookup misses it.
     console.error("card id store error", err);
+  }
+}
+
+/**
+ * The unsaved purchase a text or voice note in its own topic corrects; null
+ * when the message is not one (a photo is a new purchase), and "two" when a
+ * guest card shares the topic and the message is not a reply to the owner's
+ * card. A resend of the update that brought the purchase in is not a correction.
+ */
+async function correctionTarget(
+  message: TelegramMessage,
+  updateId: number,
+): Promise<ThreadOwner | "two" | null> {
+  // No DB call before these checks: most messages are not in a purchase's topic.
+  const thread = topicThread(message);
+  if (thread === undefined || message.photo?.length) return null;
+  if (!message.text?.trim() && !message.voice) return null;
+  const owner = await findIngestionByThread(message.chat.id, thread);
+  if (!owner || owner.status !== "pending") return null;
+  if (updateId <= owner.telegramUpdateId) return null;
+  if (await topicHasGuest(message.chat.id, thread)) {
+    return message.reply_to_message?.message_id === owner.cardMessageId ? owner : "two";
+  }
+  return owner;
+}
+
+/**
+ * A correction to an unsaved purchase, written in its topic: the Edit patch,
+ * applied only if the row still holds what the patch was based on, then the
+ * card edited in place.
+ */
+async function correctUnsaved(
+  update: TelegramUpdate,
+  config: Awaited<ReturnType<typeof getConfig>>,
+  owner: ThreadOwner,
+  thread: number,
+): Promise<APIGatewayProxyResultV2> {
+  const message = update.message!;
+  const chatId = message.chat.id;
+  // Update ids only grow, so this catches a resend after the write; one racing the first delivery fails the compare-and-set below.
+  if ((owner.extraction.correction_update_id ?? -1) >= update.update_id) {
+    await react(config.botToken, message, DONE);
+    return ok("duplicate");
+  }
+  await react(config.botToken, message, SEEN);
+  const heard = await heardCorrection(message, config, HEARD_NOTHING);
+  if (!heard) return ok("ok");
+
+  let next: Extraction;
+  let checks: CheckResult;
+  try {
+    const taxonomy = await loadTaxonomy();
+    next = {
+      ...(await patchExtraction({
+        from: heard.model,
+        apiKey: config.geminiApiKey,
+        current: owner.extraction,
+        correction: heard.text,
+        taxonomy,
+        bucketRules: config.bucketRules,
+        today: todayToronto(),
+      })),
+      correction_update_id: update.update_id,
+    };
+    checks = validateExtraction(next, taxonomy);
+    if (!previewOffer(next, checks).persist) {
+      // The card above keeps its buttons; this preview only shows what was wrong.
+      await sendMessage(config.botToken, chatId, formatPreview(next, checks), undefined, { thread });
+      await react(config.botToken, message, FAILED);
+      return ok("ok");
+    }
+    if (!(await applyIngestionCorrection(owner.id, owner.extraction, next))) {
+      const row = await getIngestion(owner.id);
+      // Equal, not >=: a newer correction that overtook this one has a larger id and must not read as this one.
+      if (row?.status === "pending" && row.extraction.correction_update_id === update.update_id) {
+        // A resend that raced this delivery already applied this very correction.
+        await react(config.botToken, message, DONE);
+        return ok("duplicate");
+      }
+      const reply =
+        row?.status === "pending" ? CARD_CHANGED : row ? alreadyHandled(topicName(row.extraction), row.status) : alreadyHandled();
+      try {
+        await sendMessage(config.botToken, chatId, reply, undefined, { thread });
+      } catch (err) {
+        // A Discard may have deleted the topic.
+        console.error("correction reply error", err);
+      }
+      await react(config.botToken, message, FAILED);
+      return ok("ok");
+    }
+  } catch (err) {
+    console.error("correction error", err);
+    await sendMessage(config.botToken, chatId, failureReply(err, "Couldn't apply that. Try again."), undefined, { thread });
+    await react(config.botToken, message, FAILED);
+    return ok("ok");
+  }
+
+  try {
+    await showCorrectedCard(config.botToken, chatId, owner, next, checks, thread);
+  } catch (err) {
+    // The correction is saved: a "Couldn't apply" reply would make the owner send it again. /pending brings the card back.
+    console.error("card send error", err);
+  }
+  await react(config.botToken, message, DONE);
+  return ok("ok");
+}
+
+/**
+ * The corrected card, edited in place over the old one with its buttons. A
+ * refused edit sends it anew and retires the old card; no answer clears the
+ * row's card so /pending sends it again. The topic follows the new name.
+ */
+async function showCorrectedCard(
+  botToken: string,
+  chatId: number,
+  owner: ThreadOwner,
+  extraction: Extraction,
+  checks: CheckResult,
+  thread: number,
+): Promise<void> {
+  try {
+    if (owner.cardMessageId === null) {
+      await sendCard(botToken, chatId, owner.id, extraction, checks, { thread });
+      return;
+    }
+    // Read after the write, so the duplicate check sees the new amount.
+    const parts = await cardParts(owner.id, extraction, checks);
+    try {
+      await editRichMessage(botToken, chatId, owner.cardMessageId, parts.html, parts.keyboard);
+    } catch (err) {
+      if (!refused(err)) {
+        // It may have landed: a second card would show twice. /pending sends it again.
+        await setIngestionCardMessage(owner.id, null);
+        throw err;
+      }
+      console.error("card edit refused", err);
+      await sendCard(botToken, chatId, owner.id, extraction, checks, { thread });
+      await retireCard(botToken, chatId, owner.cardMessageId);
+    }
+  } finally {
+    if (topicName(extraction) !== topicName(owner.extraction)) {
+      try {
+        await editForumTopic(botToken, chatId, thread, topicName(extraction));
+      } catch (err) {
+        console.error("topic rename error", err);
+      }
+    }
   }
 }
 
@@ -1053,6 +1213,15 @@ async function handleMessage(
       thread,
     );
   }
+
+  // A text or voice note in an unsaved purchase's own topic corrects it; a photo there is a new purchase.
+  const target = await correctionTarget(message, update.update_id);
+  if (target === "two") {
+    // No reaction: nothing went to Gemini.
+    await sendMessage(config.botToken, message.chat.id, TOPIC_HAS_TWO, undefined, { thread });
+    return ok("ok");
+  }
+  if (target) return await correctUnsaved(update, config, target, thread!);
 
   if (message.photo?.length) {
     return await handlePhoto(update, config);

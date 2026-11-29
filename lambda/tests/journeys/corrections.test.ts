@@ -1,0 +1,346 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL, GEMINI_MODEL } from "../../src/gemini.js";
+import type { Extraction } from "../../src/extraction.js";
+import { golden } from "../golden/golden.js";
+import { sql } from "../integration/db-helpers.js";
+import {
+  chat,
+  gemini,
+  labels,
+  ledger,
+  shownDate,
+  takeTelegramRejections,
+  useJourneys,
+  whileGeminiHangs,
+  type Reply,
+} from "./harness.js";
+
+vi.mock("../../src/config.js", async () => {
+  const { journeyConfig } = await import("./harness.js");
+  const config = journeyConfig();
+  return { getConfig: async () => config, getDbUrl: async () => config.databaseUrl };
+});
+
+useJourneys();
+beforeEach(() => chat.topicMode(true));
+
+// The corrected lunch card's title and details line.
+const LUNCH_1450 = ["Sandwich Shop · $14.50", `Expense · ${shownDate("2026-10-25")} · Fast Food · paid by you · not recurring`];
+const TOPIC_HAS_TWO =
+  "This topic holds two purchases, so I can't tell which one to change. Reply to its first card to change that one; the other card has its own Edit button.";
+const ALL_MODELS = [GEMINI_MODEL, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL];
+
+async function lunchCard(): Promise<Reply> {
+  gemini.extract = golden("text-with-note").recorded;
+  await chat.text("14 lunch at Sandwich Shop on Oct 25, didnt pak it, was to tierd, my lunch i mean");
+  return chat.last();
+}
+
+/** Each ingestion's stored extraction, oldest first. */
+async function extractions(): Promise<Extraction[]> {
+  const rows = await sql<{ extraction: Extraction }>("select extraction from ingestions order by created_at, event_index");
+  return rows.map((r) => r.extraction);
+}
+
+/** The bot's latest message in this topic. */
+function lastIn(thread: number): Reply {
+  return chat.replies().filter((r) => r.thread === thread).at(-1)!;
+}
+
+describe("correcting an unsaved card by writing in its topic", () => {
+  it("a reply to an unsaved card corrects it in place: same message, buttons kept, topic renamed", async () => {
+    const card = await lunchCard();
+    const sends = chat.calls("sendMessage").length;
+    gemini.patch = golden("edit-amount").recorded;
+
+    await chat.reply(card, "it was 14.50");
+
+    expect(chat.current(card).text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+    expect(chat.current(card).rich).toBe(true);
+    expect(labels(chat.current(card))).toEqual(labels(card));
+    expect(chat.calls("sendRichMessage")).toHaveLength(1);
+    expect(chat.calls("sendMessage")).toHaveLength(sends);
+    expect(chat.topicName(card.thread!)).toBe("Sandwich Shop · $14.50");
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍"]);
+
+    await chat.tap(chat.current(card), "Confirm");
+    expect(await ledger.transactions()).toMatchObject([{ amount: "14.50" }]);
+  });
+
+  it("a text in the purchase's topic without a reply corrects it the same way", async () => {
+    const card = await lunchCard();
+    const sends = chat.calls("sendMessage").length;
+    gemini.patch = golden("edit-amount").recorded;
+
+    await chat.inTopic(card.thread!).text("it was 14.50");
+
+    expect(chat.current(card).text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+    expect(chat.current(card).rich).toBe(true);
+    expect(labels(chat.current(card))).toEqual(labels(card));
+    expect(chat.calls("sendRichMessage")).toHaveLength(1);
+    expect(chat.calls("sendMessage")).toHaveLength(sends);
+    expect(chat.topicName(card.thread!)).toBe("Sandwich Shop · $14.50");
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍"]);
+
+    await chat.tap(chat.current(card), "Confirm");
+    expect(await ledger.transactions()).toMatchObject([{ amount: "14.50" }]);
+  });
+
+  it("a voice note in the purchase's topic is transcribed and corrects it", async () => {
+    const card = await lunchCard();
+    gemini.transcript = "it was 14.50";
+    gemini.patch = golden("edit-amount").recorded;
+
+    await chat.inTopic(card.thread!).voice();
+
+    expect(chat.current(card).text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+    expect(gemini.lastUserText[1]).toBe("it was 14.50");
+  });
+
+  it("a correction that fails its checks leaves the card as it was", async () => {
+    const card = await lunchCard();
+    const patched = golden("edit-amount").recorded as { amount: string };
+    gemini.patch = { ...patched, amount: "99.00" };
+
+    await chat.inTopic(card.thread!).text("it was 99");
+
+    expect(chat.current(card).text).toBe(card.text);
+    expect(labels(chat.current(card))).toEqual(labels(card));
+    expect(chat.last().rich).toBeUndefined();
+    expect(chat.last().text).toContain("✗");
+    expect(chat.last().buttons).toEqual([]);
+    expect((await extractions())[0].amount).toBe("14.00");
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "😢"]);
+  });
+
+  it("Telegram resending a correction applies it once", async () => {
+    const card = await lunchCard();
+    gemini.patch = golden("edit-amount").recorded;
+    await chat.inTopic(card.thread!).text("it was 14.50");
+    gemini.patch = golden("edit-tip").recorded;
+    const n = gemini.calls.length;
+
+    await chat.retry();
+
+    expect(gemini.calls).toHaveLength(n);
+    expect(chat.current(card).text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍", "👍"]);
+  });
+
+  it("Telegram resending the purchase's own message in its topic is not a correction", async () => {
+    const card = await lunchCard();
+    const sends = chat.calls("sendMessage").length + chat.calls("sendRichMessage").length;
+
+    await chat.retry();
+
+    expect(gemini.calls.filter((c) => c.kind === "patch")).toEqual([]);
+    expect(chat.calls("sendMessage").length + chat.calls("sendRichMessage").length).toBe(sends);
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍", "👀", "👍"]);
+    expect(chat.current(card)).toEqual(card);
+  });
+
+  it("a correction racing Confirm never changes the saved purchase", async () => {
+    const card = await lunchCard();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      gemini.patch = golden("edit-amount").recorded;
+      gemini.hang = new Set([GEMINI_MODEL]);
+      const slow = chat.inTopic(card.thread!).text("it was 14.50");
+      while (gemini.hanging === 0) await new Promise((resolve) => setImmediate(resolve));
+      await chat.tap(card, "Confirm");
+      const answer = await whileGeminiHangs(slow);
+
+      expect(answer.statusCode).toBe(200);
+      expect(await ledger.transactions()).toMatchObject([{ amount: "14.00" }]);
+      expect(lastIn(card.thread!).text).toBe("Already handled: Sandwich Shop · $14.00 was saved.");
+      expect(chat.reactions(chat.lastOwnMessage()).at(-1)).toBe("😢");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a correction racing Discard changes nothing and sends nothing into the deleted topic", async () => {
+    const card = await lunchCard();
+    const errors = vi.spyOn(console, "error");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      gemini.patch = golden("edit-amount").recorded;
+      gemini.hang = new Set([GEMINI_MODEL]);
+      const slow = chat.inTopic(card.thread!).text("it was 14.50");
+      while (gemini.hanging === 0) await new Promise((resolve) => setImmediate(resolve));
+      await chat.tap(card, "Discard");
+      const replies = chat.replies().length;
+      const answer = await whileGeminiHangs(slow);
+
+      expect(answer.statusCode).toBe(200);
+      expect(chat.topicExists(card.thread!)).toBe(false);
+      expect(chat.replies()).toHaveLength(replies);
+      expect(takeTelegramRejections()).toEqual(["sendMessage: message thread not found"]);
+      expect(errors.mock.calls.map((c) => c[0])).toContain("correction reply error");
+      expect(await ledger.ingestions()).toMatchObject([{ status: "discarded" }]);
+      expect((await extractions())[0].amount).toBe("14.00");
+      expect(await ledger.transactions()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      errors.mockRestore();
+    }
+  });
+
+  it("a correction overtaken by another one is not applied and asks to be sent again", async () => {
+    const card = await lunchCard();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const patched = golden("edit-amount").recorded as Extraction;
+      gemini.patch = { ...patched, amount: "15.00", items: [{ ...patched.items[0], amount: "15.00" }] };
+      gemini.hang = new Set([GEMINI_MODEL]);
+      const slow = chat.inTopic(card.thread!).text("it was 15");
+      const slowId = chat.lastOwnMessage();
+      while (gemini.hanging === 0) await new Promise((resolve) => setImmediate(resolve));
+      gemini.hang = new Set();
+      gemini.patch = patched;
+      await chat.inTopic(card.thread!).text("it was 14.50");
+      gemini.patch = { ...patched, amount: "15.00", items: [{ ...patched.items[0], amount: "15.00" }] };
+      await whileGeminiHangs(slow);
+
+      expect(chat.current(card).text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+      expect((await extractions())[0].amount).toBe("14.50");
+      expect(lastIn(card.thread!).text).toBe("That card changed while I was reading your message. Send the change again.");
+      expect(chat.reactions(slowId)).toEqual(["👀", "😢"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("Telegram resending a correction while the first delivery still waits applies it once", async () => {
+    const card = await lunchCard();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      gemini.patch = golden("edit-amount").recorded;
+      gemini.hang = new Set([GEMINI_MODEL]);
+      const slow = chat.inTopic(card.thread!).text("it was 14.50");
+      const slowId = chat.lastOwnMessage();
+      while (gemini.hanging === 0) await new Promise((resolve) => setImmediate(resolve));
+      gemini.hang = new Set();
+      await chat.retry();
+      const replies = chat.replies().length;
+      await whileGeminiHangs(slow);
+
+      expect(chat.current(card).text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+      expect(chat.replies()).toHaveLength(replies);
+      expect(chat.reactions(slowId)).toEqual(["👀", "👀", "👍", "👍"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a later Edit or Fix date keeps the mark that stops a resent correction applying twice", async () => {
+    const card = await lunchCard();
+    gemini.patch = golden("edit-amount").recorded;
+    await chat.inTopic(card.thread!).text("it was 14.50");
+    const mark = (await extractions())[0].correction_update_id;
+    expect(mark).toBeGreaterThan(0);
+
+    await chat.tap(chat.current(card), "Edit");
+    await chat.inTopic(card.thread!).text("it was 14.50");
+    expect((await extractions())[0].correction_update_id).toBe(mark);
+
+    const [{ id }] = await ledger.ingestions();
+    await chat.press(chat.last(), `f:${id}`);
+    await chat.inTopic(card.thread!).text("2026-10-24");
+    expect((await extractions())[0]).toMatchObject({ date: "2026-10-24", correction_update_id: mark });
+  });
+
+  it("a Gemini failure on a correction leaves the card and says so", async () => {
+    const card = await lunchCard();
+    gemini.overloaded = new Set(ALL_MODELS);
+
+    await chat.inTopic(card.thread!).text("it was 14.50");
+
+    expect(chat.last().text).toBe("Gemini is overloaded right now. Send it again in a minute.");
+    expect(chat.last().thread).toBe(card.thread);
+    expect(chat.last().buttons).toEqual([]);
+    expect(chat.current(card)).toEqual(card);
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "😢"]);
+  });
+
+  it("if Telegram refuses the in-place edit, the corrected card is sent anew and the old one loses its buttons", async () => {
+    const card = await lunchCard();
+    gemini.patch = golden("edit-amount").recorded;
+    chat.failNextEdits(1);
+
+    await chat.inTopic(card.thread!).text("it was 14.50");
+
+    const fresh = chat.last();
+    expect(fresh.messageId).not.toBe(card.messageId);
+    expect(fresh.rich).toBe(true);
+    expect(fresh.thread).toBe(card.thread);
+    expect(fresh.text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+    expect(labels(fresh)).toEqual(labels(card));
+    expect(labels(chat.current(card))).toEqual([]);
+    expect((await ledger.ingestions())[0].card_message_id).toBe(fresh.messageId);
+  });
+
+  it("an in-place edit that gets no answer is not resent, and /pending brings the card back", async () => {
+    const card = await lunchCard();
+    gemini.patch = golden("edit-amount").recorded;
+    chat.dropNextEdits(1);
+    const sends = chat.attempts("sendMessage") + chat.attempts("sendRichMessage");
+
+    await chat.inTopic(card.thread!).text("it was 14.50");
+
+    expect(chat.attempts("sendMessage") + chat.attempts("sendRichMessage")).toBe(sends);
+    expect((await ledger.ingestions())[0].card_message_id).toBeNull();
+    expect(chat.reactions(chat.lastOwnMessage()).at(-1)).toBe("👍");
+
+    await chat.text("/pending");
+    const resent = chat.replies().filter((r) => r.rich && r.thread === card.thread).at(-1)!;
+    expect(resent.messageId).not.toBe(card.messageId);
+    expect(resent.text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+  });
+
+  it("a topic holding two purchases takes no correction by reply", async () => {
+    gemini.extract = golden("two-stores").recorded;
+    chat.refuseNextTopicCreates(1);
+    await chat.text("3 at Dollar Corner and 5 at Acme Mart Pharmacy");
+    expect(takeTelegramRejections()).toEqual(["createForumTopic: refused"]);
+    const [first, second] = chat.replies().filter((r) => r.rich);
+    const thread = first.thread!;
+    expect(second.thread).toBe(thread);
+    const before = await extractions();
+    const calls = gemini.calls.length;
+
+    await chat.inTopic(thread).text("it was 3.50");
+    expect(chat.last().text).toBe(TOPIC_HAS_TWO);
+    expect(gemini.calls).toHaveLength(calls);
+    expect(await extractions()).toEqual(before);
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual([]);
+
+    await chat.reply(second, "it was 3.50");
+    expect(chat.last().text).toBe(TOPIC_HAS_TWO);
+    expect(gemini.calls).toHaveLength(calls);
+    expect(await extractions()).toEqual(before);
+
+    const [event] = (golden("two-stores").recorded as { events: Extraction[] }).events;
+    gemini.patch = { ...event, date: before[0].date, amount: "3.50", items: [{ ...event.items[0], amount: "3.50" }] };
+    await chat.reply(first, "it was 3.50");
+    expect(chat.current(first).text.split("\n")[0]).toBe("Dollar Corner · $3.50");
+    const after = await extractions();
+    expect(after[0].amount).toBe("3.50");
+    expect(after[1]).toEqual(before[1]);
+  });
+
+  it("while a card waits for a date, a text in another purchase's topic corrects that purchase", async () => {
+    gemini.extract = golden("receipt-no-date").recorded;
+    await chat.photo();
+    const cardA = chat.last();
+    const [{ id: idA }] = await ledger.ingestions();
+    await chat.press(cardA, `f:${idA}`);
+    const cardB = await lunchCard();
+    gemini.patch = golden("edit-amount").recorded;
+
+    await chat.inTopic(cardB.thread!).text("it was 14.50");
+
+    expect(chat.current(cardB).text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+    expect((await ledger.ingestions())[0].status).toBe("awaiting_date");
+  });
+});

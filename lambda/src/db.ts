@@ -528,14 +528,23 @@ export async function setIngestionCardMessage(ingestionId: string, messageId: nu
   await db.query("UPDATE ingestions SET card_message_id = $2 WHERE id = $1", [ingestionId, messageId]);
 }
 
+export type ThreadOwner = {
+  id: string;
+  status: string;
+  extraction: Extraction;
+  cardMessageId: number | null;
+  /** The update that brought the purchase in; a resend of it is not a correction. */
+  telegramUpdateId: number;
+};
+
 /** The purchase whose topic this is, latest first; null for a topic no purchase owns. */
-export async function findIngestionByThread(
-  chatId: number,
-  threadId: number,
-): Promise<{ id: string; status: string; extraction: Extraction } | null> {
+export async function findIngestionByThread(chatId: number, threadId: number): Promise<ThreadOwner | null> {
   const db = await getPool();
-  const result = await db.query<{ id: string; status: string; extraction: Extraction }>(
-    `SELECT id, status, extraction FROM ingestions
+  // float8 holds every update id exactly (they stay far below 2^53); bigint would come back a string.
+  const result = await db.query<ThreadOwner>(
+    `SELECT id, status, extraction, card_message_id AS "cardMessageId",
+            telegram_update_id::float8 AS "telegramUpdateId"
+     FROM ingestions
      WHERE telegram_thread_id = $2
        AND raw_payload #>> '{message,chat,id}' = $1
      ORDER BY created_at DESC, event_index DESC
@@ -548,22 +557,33 @@ export async function findIngestionByThread(
 /**
  * An open purchase of this chat whose card sits in this topic without owning
  * it (its own topic was refused), oldest first; null when there is none.
+ * With `confirmed`, a saved one counts too.
  */
 export async function findSharingIngestion(
   chatId: number,
   threadId: number,
+  opts: { confirmed?: boolean } = {},
 ): Promise<{ id: string; extraction: Extraction } | null> {
   const db = await getPool();
+  const statuses = ["pending", "awaiting_date", "awaiting_edit", ...(opts.confirmed ? ["confirmed"] : [])];
   const result = await db.query<{ id: string; extraction: Extraction }>(
     `SELECT id, extraction FROM ingestions
      WHERE telegram_thread_id IS NULL AND ${WAIT_THREAD} = $2
-       AND status IN ('pending', 'awaiting_date', 'awaiting_edit')
+       AND status = ANY($3::text[])
        AND raw_payload #>> '{message,chat,id}' = $1
      ORDER BY created_at, event_index
      LIMIT 1`,
-    [String(chatId), threadId],
+    [String(chatId), threadId, statuses],
   );
   return result.rows[0] ?? null;
+}
+
+/**
+ * A purchase of this chat that is not discarded sits in this topic as a guest
+ * (its own topic was refused), so the topic holds two purchases.
+ */
+export async function topicHasGuest(chatId: number, threadId: number): Promise<boolean> {
+  return (await findSharingIngestion(chatId, threadId, { confirmed: true })) !== null;
 }
 
 /** One ingestion with its own topic and card message; null for an unknown id. */
@@ -827,6 +847,25 @@ export async function applyIngestionEdit(
      SET extraction = $2::jsonb, status = 'pending'
      WHERE id = $1 AND status = 'awaiting_edit'`,
     [ingestionId, JSON.stringify(extraction)],
+  );
+  return Boolean(result.rowCount);
+}
+
+/**
+ * A correction by reply: replaces a pending row's extraction only while it
+ * still holds `base`, so a Confirm, Discard or other correction that landed
+ * since `base` was read wins. jsonb equality compares meaning, not text.
+ */
+export async function applyIngestionCorrection(
+  ingestionId: string,
+  base: Extraction,
+  next: Extraction,
+): Promise<boolean> {
+  const db = await getPool();
+  const result = await db.query(
+    `UPDATE ingestions SET extraction = $3::jsonb
+     WHERE id = $1 AND status = 'pending' AND extraction = $2::jsonb`,
+    [ingestionId, JSON.stringify(base), JSON.stringify(next)],
   );
   return Boolean(result.rowCount);
 }

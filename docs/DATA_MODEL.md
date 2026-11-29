@@ -698,6 +698,12 @@ is `stated` (user, caption, or receipt), `today_default` (text with no date),
 `missing` (photo with no date — Confirm omitted), or `fix` (owner typed a
 date after Fix date).
 
+`correction_update_id` (number, optional) is the Telegram update id of the
+last correction applied by reply in the purchase's topic; a resend of that
+update, or of an older one, is not applied again. It is only ever written by
+a correction by reply, and it is never sent to Gemini (`extractionForPatch`
+lists the fields it sends).
+
 Low confidence is stored on the payload for later Edit buttons. Phase 3a
 still only offers Confirm / Discard; failed mechanical checks omit Confirm.
 

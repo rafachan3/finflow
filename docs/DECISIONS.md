@@ -4113,3 +4113,55 @@ answered "already handled". Found in the Stage 2 review; it predates Stage 2.
   connection cannot reach the new catch; the 500 path of 2026-11-27 is unchanged.
 - **Ruled out:** a resend of the card as plain text (a send with no answer may
   have arrived, as for the rich card on 2026-11-28).
+
+---
+
+## 2026-11-29: A message in an unsaved purchase's topic corrects it in place
+
+Stage 3 of the topics redesign. Writing in a purchase's topic, with or without
+replying to its card, used to start a new purchase. Now it corrects the open one.
+
+- **Text and voice are corrections, a photo is a new purchase** (CoS call,
+  2026-11-25). A photo in a purchase's topic still opens a new topic.
+- **The wait and commands come first:** a command, a `/recurring` prompt
+  answer, or an open date/correction wait in this topic takes the message
+  as before. Only then does an unsaved (`pending`) owner of the topic take it.
+- **Compare-and-set on `extraction`:** the patched extraction is written only
+  while the row is `pending` and still holds the extraction the patch read
+  (jsonb equality). A Confirm, Discard or other correction that landed while
+  Gemini worked wins; the late one gets "Already handled" (best effort, since
+  a Discard may have deleted the topic) and 😢. A loser whose row is still
+  `pending` re-reads it: if the row carries this very update's mark, a
+  resend that raced it already applied it (👍, no reply); otherwise another
+  correction overtook it, and it gets "That card changed while I was reading
+  your message. Send the change again." and 😢.
+- **`correction_update_id` lives in the extraction JSON, not a column,** so
+  this lands with no migration. It works because Telegram update ids only
+  grow, and a resend after the write is the only replay; a resend racing the
+  first delivery fails the compare-and-set. A resend of the purchase's own
+  message, which arrives in its topic, is told apart by comparing with the
+  row's `telegram_update_id` and goes down today's duplicate path. The Edit
+  button's patch carries the mark over (Fix date keeps it by spreading the
+  stored extraction), so a later edit does not reopen a resend.
+- **A topic holding two purchases** (one card's own topic was refused) takes
+  only an explicit reply to its first card, and refuses everything else with
+  a reply naming the other card's Edit button rather than guess. That refusal
+  gets no reaction: nothing went to Gemini.
+- **Corrections rewrite a card's body,** which supersedes 2026-11-28's "taps
+  edit only the keyboard" for corrections only; taps still edit only the
+  keyboard. The edit passes the keyboard, so the buttons stay.
+- **Fallbacks as in Stage 2:** a refused (4xx) edit sends the card anew and
+  retires the old one's buttons; no answer or a 5xx clears `card_message_id`
+  so `/pending` sends it again, and nothing is resent at once (the edit may
+  have landed). The correction is saved either way, so the turn ends 👍.
+  A card whose edit got no answer may still show the old values; its
+  Confirm saves the corrected ones.
+- **Reactions follow Stage 2's contract** (owner answer 1, 2026-11-29): 👀
+  before Gemini, 👍 once the card is corrected, 😢 after a failure reply.
+- **A correction that changes nothing gets 👍 and no visible change.** Telegram's
+  "message is not modified" is swallowed. Accepted for Stage 3; the saved
+  path (later) says "Nothing to change" instead.
+- **Ruled out:** routing by `reply_to_message` in general (the topic already
+  names the purchase; Telegram points a plain topic message at the topic's
+  creation notice), and a second Gemini request shape (the Edit patch already
+  does this).

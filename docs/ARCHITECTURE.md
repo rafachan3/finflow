@@ -78,7 +78,9 @@ dbt models and the agent read it, so numbers agree everywhere.
   GB-seconds per month, against a workload of ~150 invocations. Ingestion
   compute is $0 indefinitely, not $0 until a trial expires.
 - The handler is intentionally thin: authenticate → react 👀 (Gemini-bound messages only,
-  ≤ 2 s, best effort) → extract (one Gemini request) → validate → persist
+  ≤ 2 s, best effort) (a text or voice note in an unsaved purchase's own
+  topic patches that purchase instead of extracting a new one, and its card
+  is edited in place) → extract (one Gemini request) → validate → persist
   pending → duplicate check → reply → react 👍 or 😢. The
   duplicate check is one read-only query per saved card (also on
   `/pending`, Fix date and Edit), adds at most one `!` warning line, and
@@ -133,6 +135,16 @@ dbt models and the agent read it, so numbers agree everywhere.
   removes its row in the same statement that stores its thread. Topic
   calls are best effort: a refusal is logged and never blocks saving, the
   card or the reply.
+- Corrections (Stage 3): after commands, `/recurring` prompt answers and
+  any open wait, a text or voice note in an unsaved purchase's own topic
+  goes through the Edit patch (`patchExtraction`) instead of extraction.
+  The new extraction is written by compare-and-set on the stored one
+  (`applyIngestionCorrection`), so a Confirm or Discard that landed first
+  wins, and the card is edited in place with its keyboard. A refused edit
+  sends the card anew; no answer clears `card_message_id` for `/pending`.
+  A photo there is still a new purchase in a new topic. A topic that also
+  holds a guest card (its own topic was refused) takes only a reply to its
+  owner's card.
 - Idempotency: one Telegram update may yield several `ingestions` rows
   (one per event), unique on `(telegram_update_id, event_index)`. Telegram
   retries webhooks, and a retry re-runs Gemini, which can return a

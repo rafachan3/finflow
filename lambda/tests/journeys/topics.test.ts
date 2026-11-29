@@ -101,6 +101,8 @@ describe("each purchase in its own topic", () => {
     expect(card2.thread).toBeDefined();
     expect(card2.thread).not.toBe(card1.thread);
     expect((await ledger.ingestions())[1].telegram_thread_id).toBe(card2.thread);
+    // A photo is not a correction.
+    expect(chat.current(card1).text).toBe(card1.text);
   });
 
   it("if a new topic cannot be created, the extra purchase's card goes to the message's topic", async () => {
