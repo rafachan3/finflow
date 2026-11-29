@@ -230,6 +230,18 @@ function failureReply(err: unknown, fallback: string): string {
     : fallback;
 }
 
+/**
+ * A reply in a purchase's topic, best effort: the topic may be deleted, and a
+ * failed reply must never become a 500 that Telegram resends.
+ */
+async function replyInTopic(botToken: string, chatId: number, text: string, thread: number): Promise<void> {
+  try {
+    await sendMessage(botToken, chatId, text, undefined, { thread });
+  } catch (err) {
+    console.error("correction reply error", err);
+  }
+}
+
 const SAVE_FAILED = "Couldn't save this one — tap Confirm again, or Edit/Discard.";
 
 /**
@@ -498,6 +510,14 @@ async function heardCorrection(
 ): Promise<{ text: string; model?: string } | null> {
   if (!message.voice) return { text: message.text?.trim() ?? "" };
   const thread = topicThread(message);
+  // Best effort: a failed reply must never become a 500 that Telegram resends.
+  const say = async (text: string) => {
+    try {
+      await sendMessage(config.botToken, message.chat.id, text, replyMarkup, { thread });
+    } catch (err) {
+      console.error("correction reply error", err);
+    }
+  };
   let text: string;
   let model: string;
   try {
@@ -512,30 +532,18 @@ async function heardCorrection(
     model = heard.model;
     if (heard.tookMs > REASK_BUDGET_MS) {
       // Too little of the Lambda's 60 s is left for the patch.
-      await sendMessage(
-        config.botToken,
-        message.chat.id,
-        "That voice note took too long to read. Try again, or type the correction.",
-        replyMarkup,
-        { thread },
-      );
+      await say("That voice note took too long to read. Try again, or type the correction.");
       await react(config.botToken, message, FAILED);
       return null;
     }
   } catch (err) {
     console.error("voice correction transcribe error", err);
-    await sendMessage(
-      config.botToken,
-      message.chat.id,
-      failureReply(err, "Couldn't read that voice note. Try again."),
-      replyMarkup,
-      { thread },
-    );
+    await say(failureReply(err, "Couldn't read that voice note. Try again."));
     await react(config.botToken, message, FAILED);
     return null;
   }
   if (!text) {
-    await sendMessage(config.botToken, message.chat.id, empty, replyMarkup, { thread });
+    await say(empty);
     await react(config.botToken, message, FAILED);
     return null;
   }
@@ -907,7 +915,7 @@ async function correctSaved(
     return await offerSavedCorrection({ update, config, saved, next, correction: heard.text, thread });
   } catch (err) {
     console.error("correction error", err);
-    await sendMessage(config.botToken, message.chat.id, failureReply(err, "Couldn't apply that. Try again."), undefined, { thread });
+    await replyInTopic(config.botToken, message.chat.id, failureReply(err, "Couldn't apply that. Try again."), thread);
     await react(config.botToken, message, FAILED);
     return ok("ok");
   }
@@ -937,7 +945,7 @@ async function offerSavedCorrection(args: {
     if (!args.quiet) await react(config.botToken, message, emoji);
   };
   const refuse = async (reply: string) => {
-    await sendMessage(config.botToken, chatId, reply, undefined, { thread });
+    await replyInTopic(config.botToken, chatId, reply, thread);
     await finish(FAILED);
     return ok("ok");
   };
@@ -1566,6 +1574,8 @@ async function handleCorrectionTap(
     return ok("ok");
   }
   if (r === "stale") {
+    // Closed: left pending, it would be the base of the next reply and propose undoing the change made since.
+    await discardCorrection(correctionId);
     await answerCallbackQuery(botToken, cb.id, CORRECTION_STALE);
     await retireCard(botToken, chatId, tapped);
     return ok("ok");

@@ -537,8 +537,11 @@ describe("correcting a saved purchase by writing in its topic", () => {
 
   it("a reply in a saved purchase's topic offers a correction card and changes nothing until Confirm", async () => {
     const card = await savedLunch();
+    const savedCard = chat.current(card);
 
     const fix = await offeredFix(card);
+
+    expect(chat.current(card)).toEqual(savedCard);
 
     expect(fix.rich).toBe(true);
     expect(fix.thread).toBe(card.thread);
@@ -708,9 +711,35 @@ describe("correcting a saved purchase by writing in its topic", () => {
     await chat.tap(fix, "Confirm");
 
     expect(chat.acks().at(-1)).toBe(CORRECTION_STALE);
-    expect(await ledger.transactions()).toMatchObject([{ amount: "14.00" }]);
+    expect(await ledger.transactions()).toMatchObject([{ amount: "14.00", notes: "changed elsewhere" }]);
     expect(labels(chat.current(fix))).toEqual([]);
-    expect(await ledger.corrections()).toMatchObject([{ status: "pending" }]);
+    expect(await ledger.corrections()).toMatchObject([{ status: "discarded" }]);
+
+    // The reply it asks for starts from the transaction as it is now, so the change made elsewhere stays.
+    gemini.patch = { ...(golden("edit-amount").recorded as Extraction), notes: "changed elsewhere" };
+    await chat.inTopic(card.thread!).text("it was 14.50");
+    expect(JSON.parse(gemini.lastUserText[0])).toMatchObject({ amount: "14.00", notes: "changed elsewhere" });
+    const again = chat.last();
+    expect(again.text.split("\n").slice(0, 3)).toEqual(FIX_HEAD.slice(0, 3));
+    expect(again.text).not.toContain("Note:");
+    await chat.tap(again, "Confirm");
+    expect(await ledger.transactions()).toMatchObject([{ amount: "14.50", notes: "changed elsewhere" }]);
+  });
+
+  it("a refusal whose reply Telegram refuses still answers 200", async () => {
+    const card = await savedLunch();
+    gemini.patch = (await extractions())[0];
+    chat.failNextSends(1);
+    const attempts = chat.attempts("sendMessage");
+    const replies = chat.replies().length;
+
+    const answer = await chat.reply(card, "it was 14");
+
+    expect(answer.statusCode).toBe(200);
+    expect(chat.attempts("sendMessage")).toBe(attempts + 1);
+    expect(chat.replies()).toHaveLength(replies);
+    expect(await ledger.corrections()).toEqual([]);
+    expect(chat.reactions(chat.lastOwnMessage()).at(-1)).toBe("😢");
   });
 
   it("Confirm on a correction that no longer passes its checks is refused and closed", async () => {

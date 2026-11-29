@@ -4214,7 +4214,9 @@ replying to its card, used to start a new purchase. Now it corrects the open one
 - **The staleness check is a snapshot.** Each correction keeps the saved
   transaction as it was when its card was made; Confirm refuses it if the
   transaction differs now. That also stops a correction overwriting an edit
-  made outside Telegram (SQL, a backfill).
+  made outside Telegram (SQL, a backfill). A stale correction is closed
+  (discarded), so the next reply is patched from the transaction as it is
+  now rather than from the stale card, which would propose undoing that edit.
 - **Only the changed groups are written:** the header fields that differ,
   the lines only when they differ, the tags only when they differ. So a
   merchant linked by the mention review and the recurring link survive.
