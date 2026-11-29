@@ -35,13 +35,14 @@ export function journeyConfig() {
 type Sent = { method: string; body: Record<string, unknown>; failed: boolean; messageId?: number };
 
 /** A button with no callback_data must be disabled; Telegram sends nothing when it is tapped. */
-type Button = { text: string; callback_data?: string; disabled?: object };
-type Shown = { text: string; keyboard: Button[][]; thread?: number };
+type Button = { text: string; callback_data?: string; style?: string; disabled?: object };
+type Shown = { text: string; keyboard: Button[][]; thread?: number; rich?: true; html?: string };
 
 /** file_id -> file_path of the media the next message carries; getFile knows nothing else. */
 const telegram = {
   sent: [] as Sent[],
   failSends: 0,
+  failStatus: 400,
   /** Sends that get no answer at all, as on a timeout or a reset connection. */
   dropSends: 0,
   files: {} as Record<string, string>,
@@ -64,7 +65,19 @@ const telegram = {
   refuseTopicCreates: 0,
   refuseTopicDeletes: 0,
   refuseTopicEdits: 0,
+  /** Reactions refused, as scripted rejections a journey takes back. */
+  refuseReactions: 0,
+  /** The accepted reaction emoji on each message, by message_id, in call order. */
+  reactions: new Map<number, string[]>(),
+  /** The message_id of the owner's latest message; never a topic notice. */
+  lastOwnMessage: undefined as number | undefined,
 };
+
+/** ReactionTypeEmoji.emoji's allowed values, byte-for-byte as the Bot API docs list them. */
+const REACTION_EMOJI = new Set(
+  ("❤ 👍 👎 🔥 🥰 👏 😁 🤔 🤯 😱 🤬 😢 🎉 🤩 🤮 💩 🙏 👌 🕊 🤡 🥱 🥴 😍 🐳 ❤‍🔥 🌚 🌭 💯 🤣 ⚡ 🍌 🏆 💔 🤨 😐 🍓 🍾 💋 🖕 😈 " +
+    "😴 😭 🤓 👻 👨‍💻 👀 🎃 🙈 😇 😨 🤝 ✍ 🤗 🫡 🎅 🎄 ☃ 💅 🤪 🗿 🆒 💘 🙉 🦄 😘 💊 🙊 😎 👾 🤷‍♂ 🤷 🤷‍♀ 😡").split(" "),
+);
 
 function threadOf(body: Record<string, unknown>): number | undefined {
   return typeof body.message_thread_id === "number" ? body.message_thread_id : undefined;
@@ -74,6 +87,9 @@ function threadOf(body: Record<string, unknown>): number | undefined {
 const TOPIC_CALLS = new Set(["createForumTopic", "editForumTopic", "deleteForumTopic"]);
 
 const EDITS = new Set(["editMessageText", "editMessageReplyMarkup"]);
+
+/** The two methods that send a message; failNextSends and dropNextSends count both. */
+const SENDS = new Set(["sendMessage", "sendRichMessage"]);
 
 function keyboardOf(body: Record<string, unknown>): Button[][] | undefined {
   return (body.reply_markup as { inline_keyboard?: Button[][] } | undefined)?.inline_keyboard;
@@ -119,6 +135,68 @@ function visibleText(body: Record<string, unknown>): string {
   return "visible" in parsed ? parsed.visible : text;
 }
 
+const RICH_TAGS = new Set(["h3", "p", "b", "i", "br", "table", "tr", "th", "td"]);
+const RICH_MAX = 32_768;
+
+/**
+ * A rich message's HTML: only the card's tags, closed in order with `<br/>`
+ * void, and every `&`, `<` and `>` in the text escaped; else why it is refused.
+ * Deliberately stricter than Telegram: the 2026-11-27 trial found it accepts
+ * all of these, but a rejection here fails the journey (afterEach), so a
+ * rendering or escaping bug fails CI instead of reaching the owner garbled.
+ */
+function parseRich(html: string): string | null {
+  const open: string[] = [];
+  const parts = /<(\/?)([a-z][a-z0-9]*)(\/?)>|&(?:lt|gt|amp|quot|#\d+);|[<>&]|[^<>&]+/g;
+  for (const [whole, close, name, selfClose] of html.matchAll(parts)) {
+    if (name !== undefined) {
+      if (!RICH_TAGS.has(name)) return `unsupported tag <${name}>`;
+      if (name === "br" ? close || !selfClose : selfClose) return `<${name}> must be written ${name === "br" ? "<br/>" : `<${name}>`}`;
+      if (name === "br") continue;
+      if (!close) open.push(name);
+      else if (open.pop() !== name) return `unexpected </${name}>`;
+    } else if (whole.length === 1 && "<>&".includes(whole)) {
+      return `unescaped ${whole}`;
+    }
+  }
+  return open.length > 0 ? `unclosed <${open.at(-1)}>` : null;
+}
+
+/**
+ * What a rich message shows as plain lines: a heading, paragraph or table row
+ * ends a line, a row's cells are joined with " | ", `<br/>` breaks the line
+ * (" / " inside a cell), inline tags vanish and entities are decoded.
+ */
+function richVisible(html: string): string {
+  let out = "";
+  let inCell = false;
+  let rowHasCell = false;
+  for (const [, tag, text] of html.matchAll(/<(\/?[a-z0-9]+\/?)>|([^<]+)/g)) {
+    if (text !== undefined) {
+      out += text.replace(/&(lt|gt|amp|quot|#\d+);/g, (_, e: string) => ENTITIES[e] ?? String.fromCodePoint(Number(e.slice(1))));
+    } else if (tag === "/h3" || tag === "/p" || tag === "/tr") {
+      out += "\n";
+    } else if (tag === "tr") {
+      rowHasCell = false;
+    } else if (tag === "td" || tag === "th") {
+      if (rowHasCell) out += " | ";
+      rowHasCell = inCell = true;
+    } else if (tag === "/td" || tag === "/th") {
+      inCell = false;
+    } else if (tag === "br/") {
+      out += inCell ? " / " : "\n";
+    }
+  }
+  return out.replace(/\n$/, "");
+}
+
+/** What a send shows: HTML parsed or, for a rich message, its plain lines. */
+function shownOf(method: string, body: Record<string, unknown>): Pick<Shown, "text" | "rich" | "html"> {
+  if (method !== "sendRichMessage") return { text: visibleText(body) };
+  const html = String((body.rich_message as { html?: unknown } | undefined)?.html ?? "");
+  return { text: richVisible(html), rich: true, html };
+}
+
 /** The Bot API limits the real Telegram enforces with HTTP 400. */
 function telegramViolation(method: string, body: Record<string, unknown>): string | null {
   if (method === "sendMessage" || method === "editMessageText") {
@@ -129,6 +207,12 @@ function telegramViolation(method: string, body: Record<string, unknown>): strin
     // The limit counts the text after entities parsing.
     const text = visibleText(body);
     if (text.length < 1 || text.length > 4096) return `${method}: text must be 1-4096 characters`;
+  }
+  if (method === "sendRichMessage") {
+    const { html = "" } = shownOf(method, body);
+    const error = parseRich(html);
+    if (error) return `${method}: can't parse rich message: ${error}`;
+    if (html.length > RICH_MAX) return `${method}: message is too long`;
   }
   for (const button of (keyboardOf(body) ?? []).flat()) {
     const bytes = Buffer.byteLength(button.callback_data ?? "", "utf8");
@@ -143,13 +227,20 @@ function telegramViolation(method: string, body: Record<string, unknown>): strin
       text: typeof body.text === "string" ? visibleText(body) : current.text,
       keyboard: keyboardOf(body) ?? (method === "editMessageText" ? [] : current.keyboard),
     };
-    if (JSON.stringify(next) === JSON.stringify(current)) return `${method}: message is not modified`;
+    // Only what a reader sees counts: a rich message's thread, flag and html never change by an edit.
+    if (JSON.stringify(next) === JSON.stringify({ text: current.text, keyboard: current.keyboard })) return `${method}: message is not modified`;
   }
   if (method === "answerCallbackQuery" && typeof body.text === "string" && body.text.length > 200) {
     return "answerCallbackQuery: text must be at most 200 characters";
   }
+  if (method === "setMessageReaction") {
+    const reaction = body.reaction as { type?: string; emoji?: string }[] | undefined;
+    if (!reaction?.every((r) => r.type === "emoji" && REACTION_EMOJI.has(r.emoji ?? ""))) {
+      return "setMessageReaction: REACTION_INVALID";
+    }
+  }
   const thread = threadOf(body);
-  if ((method === "sendMessage" && thread !== undefined) || method === "editForumTopic" || method === "deleteForumTopic") {
+  if ((SENDS.has(method) && thread !== undefined) || method === "editForumTopic" || method === "deleteForumTopic") {
     if (!telegram.topics.has(thread ?? -1)) return `${method}: message thread not found`;
   }
   if (TOPIC_CALLS.has(method) && method !== "deleteForumTopic") {
@@ -227,21 +318,23 @@ const server = setupServer(
       telegram.sent.push({ method, body, failed: true });
       return HttpResponse.json({ ok: false, description: `Bad Request: ${violation}` }, { status: 400 });
     }
-    if (method === "sendMessage" && telegram.dropSends > 0) {
+    if (SENDS.has(method) && telegram.dropSends > 0) {
       telegram.dropSends--;
       telegram.sent.push({ method, body, failed: true });
       return HttpResponse.error();
     }
-    const failed = method === "sendMessage" && telegram.failSends > 0;
+    const failed = SENDS.has(method) && telegram.failSends > 0;
     if (failed) telegram.failSends--;
     if (failed) {
       telegram.sent.push({ method, body, failed });
-      return HttpResponse.json({ ok: false, description: "Bad Gateway" }, { status: 502 });
+      const status = telegram.failStatus;
+      const description = status < 500 ? "Bad Request: refused" : "Bad Gateway";
+      return HttpResponse.json({ ok: false, error_code: status, description }, { status });
     }
-    if (method === "sendMessage") {
+    if (SENDS.has(method)) {
       const messageId = telegram.nextMessageId++;
       telegram.sent.push({ method, body, failed, messageId });
-      telegram.shown.set(messageId, { text: visibleText(body), keyboard: keyboardOf(body) ?? [], thread: threadOf(body) });
+      telegram.shown.set(messageId, { ...shownOf(method, body), keyboard: keyboardOf(body) ?? [], thread: threadOf(body) });
       telegram.sentAt.set(messageId, Math.floor(Date.now() / 1000));
       return HttpResponse.json({ ok: true, result: { message_id: messageId } });
     }
@@ -265,6 +358,7 @@ const server = setupServer(
       );
     }
     if (TOPIC_CALLS.has(method)) return topicCall(method, body);
+    if (method === "setMessageReaction") return reactionCall(body);
     if (method === "getMe") {
       telegram.sent.push({ method, body, failed });
       return HttpResponse.json({ ok: true, result: { id: 1, is_bot: true, first_name: "Journey", username: "journey_bot" } });
@@ -366,6 +460,22 @@ function topicCall(method: string, body: Record<string, unknown>) {
   return HttpResponse.json({ ok: true, result: true });
 }
 
+/** setMessageReaction on a valid payload; a scripted refusal is recorded as a rejection too. */
+function reactionCall(body: Record<string, unknown>) {
+  if (telegram.refuseReactions > 0) {
+    telegram.refuseReactions--;
+    const refused = "setMessageReaction: refused";
+    telegram.rejected.push(refused);
+    telegram.sent.push({ method: "setMessageReaction", body, failed: true });
+    return HttpResponse.json({ ok: false, description: `Bad Request: ${refused}` }, { status: 400 });
+  }
+  telegram.sent.push({ method: "setMessageReaction", body, failed: false });
+  const id = Number(body.message_id);
+  const emoji = (body.reaction as { emoji: string }[]).map((r) => r.emoji);
+  telegram.reactions.set(id, [...(telegram.reactions.get(id) ?? []), ...emoji]);
+  return HttpResponse.json({ ok: true, result: true });
+}
+
 const realSleep = retryWait.sleep;
 
 const s3 = mockClient(S3Client);
@@ -395,6 +505,7 @@ export function useJourneys(): void {
     telegram.rejected = [];
     telegram.sent = [];
     telegram.failSends = 0;
+    telegram.failStatus = 400;
     telegram.dropSends = 0;
     telegram.files = {};
     telegram.shown = new Map();
@@ -408,6 +519,9 @@ export function useJourneys(): void {
     telegram.refuseTopicCreates = 0;
     telegram.refuseTopicDeletes = 0;
     telegram.refuseTopicEdits = 0;
+    telegram.refuseReactions = 0;
+    telegram.reactions = new Map();
+    telegram.lastOwnMessage = undefined;
     gemini.calls = [];
     gemini.lastSystem = "";
     gemini.lastUserText = [];
@@ -439,21 +553,24 @@ export function useJourneys(): void {
 
 export type Reply = {
   text: string;
-  buttons: { text: string; data: string }[];
+  buttons: { text: string; data: string; style?: string }[];
   messageId?: number;
   /** The topic it was sent in; none in the main view. */
   thread?: number;
-  /** An HTML message's text as sent, links included. */
+  /** An HTML message's text as sent, links included; for a rich message, its raw HTML. */
   html?: string;
+  /** Set only for a rich message, whose `text` is its plain lines. */
+  rich?: true;
 };
 
-function toReply(shown: Shown, messageId?: number, html?: string): Reply {
+function toReply(shown: Shown, messageId?: number, html = shown.html): Reply {
   return {
     text: shown.text,
-    buttons: shown.keyboard.flat().map((b) => ({ text: b.text, data: b.callback_data ?? "" })),
+    buttons: shown.keyboard.flat().map((b) => ({ text: b.text, data: b.callback_data ?? "", ...(b.style ? { style: b.style } : {}) })),
     messageId,
     ...(shown.thread !== undefined ? { thread: shown.thread } : {}),
     ...(html !== undefined ? { html } : {}),
+    ...(shown.rich ? { rich: true as const } : {}),
   };
 }
 
@@ -469,6 +586,8 @@ let last: unknown;
 
 async function deliver(update: unknown, secret = SECRET): Promise<Result> {
   last = update;
+  const sent = (update as { message?: { message_id: number; forum_topic_created?: unknown; forum_topic_edited?: unknown } }).message;
+  if (sent && !sent.forum_topic_created && !sent.forum_topic_edited) telegram.lastOwnMessage = sent.message_id;
   const { handler } = await import("../../src/handler.js");
   const event = {
     headers: { "x-telegram-bot-api-secret-token": secret },
@@ -646,6 +765,27 @@ export const chat = {
   calls(method: string): Record<string, unknown>[] {
     return telegram.sent.filter((s) => s.method === method && !s.failed).map((s) => s.body);
   },
+  /** How many calls to this method the bot made, refused or dropped ones included. */
+  attempts(method: string): number {
+    return telegram.sent.filter((s) => s.method === method).length;
+  },
+  /** Every accepted call the bot made, of any method, in order. */
+  history(): { method: string; body: Record<string, unknown> }[] {
+    return telegram.sent.filter((s) => !s.failed).map(({ method, body }) => ({ method, body }));
+  },
+  /** The next n setMessageReaction calls are refused, as scripted rejections a journey takes back. */
+  refuseNextReactions(n: number) {
+    telegram.refuseReactions = n;
+  },
+  /** The accepted reaction emoji on this message, in order. */
+  reactions(messageId: number): string[] {
+    return telegram.reactions.get(messageId) ?? [];
+  },
+  /** The message_id of the owner's latest message, never a topic notice. */
+  lastOwnMessage(): number {
+    if (telegram.lastOwnMessage === undefined) throw new Error("the owner has sent no message");
+    return telegram.lastOwnMessage;
+  },
   /** Taps a button on the message as it shows now; Telegram sends that state with the tap. */
   tap(reply: Reply, label: string, from = OWNER) {
     const shown = telegram.shown.get(reply.messageId ?? -1);
@@ -670,7 +810,8 @@ export const chat = {
       callback_query: {
         id: `cb-${++callbackId}`,
         data,
-        message: { message_id: reply.messageId, chat: { id: from }, text: shown.text, ...markup, ...inThread(shown.thread) },
+        // Telegram leaves `text` out of a rich message.
+        message: { message_id: reply.messageId, chat: { id: from }, ...(shown.rich ? {} : { text: shown.text }), ...markup, ...inThread(shown.thread) },
       },
     });
   },
@@ -697,8 +838,10 @@ export const chat = {
   withSecret(secret: string, text: string) {
     return deliver(message({ text }), secret);
   },
-  failNextSends(n: number) {
+  /** The next n sends are answered with this HTTP error: a 4xx refusal by default, or a 5xx gateway error. */
+  failNextSends(n: number, status = 400) {
     telegram.failSends = n;
+    telegram.failStatus = status;
   },
   /** The next n sends get no answer (the connection drops). */
   dropNextSends(n: number) {
@@ -706,16 +849,16 @@ export const chat = {
   },
   /** Whether the latest message the owner received rings (no disable_notification). */
   rang(): boolean {
-    const sent = telegram.sent.filter((s) => s.method === "sendMessage" && !s.failed);
+    const sent = telegram.sent.filter((s) => SENDS.has(s.method) && !s.failed);
     return sent[sent.length - 1]?.body.disable_notification !== true;
   },
   /** Bot messages the owner actually received, in order. */
   replies(): Reply[] {
     return telegram.sent
-      .filter((s) => s.method === "sendMessage" && !s.failed)
+      .filter((s) => SENDS.has(s.method) && !s.failed)
       .map((s) =>
         toReply(
-          { text: visibleText(s.body), keyboard: keyboardOf(s.body) ?? [], thread: threadOf(s.body) },
+          { ...shownOf(s.method, s.body), keyboard: keyboardOf(s.body) ?? [], thread: threadOf(s.body) },
           s.messageId,
           s.body.parse_mode === "HTML" ? String(s.body.text) : undefined,
         ),
@@ -853,4 +996,13 @@ export function todayToronto(): string {
     month: "2-digit",
     day: "2-digit",
   }).format(new Date());
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** A card's date as the owner reads it: `Nov 24`, with the year unless it is this year's (Toronto). */
+export function shownDate(iso: string): string {
+  const [year, month, day] = iso.split("-").map(Number);
+  const label = `${MONTHS[month - 1]} ${day}`;
+  return year === Number(todayToronto().slice(0, 4)) ? label : `${label}, ${year}`;
 }

@@ -77,8 +77,9 @@ dbt models and the agent read it, so numbers agree everywhere.
 - Lambda's free tier is **perpetual**, not 12-month: 1M requests and 400k
   GB-seconds per month, against a workload of ~150 invocations. Ingestion
   compute is $0 indefinitely, not $0 until a trial expires.
-- The handler is intentionally thin: authenticate → extract (one Gemini
-  request) → validate → persist pending → duplicate check → reply. The
+- The handler is intentionally thin: authenticate → react 👀 (Gemini-bound messages only,
+  ≤ 2 s, best effort) → extract (one Gemini request) → validate → persist
+  pending → duplicate check → reply → react 👍 or 😢. The
   duplicate check is one read-only query per saved card (also on
   `/pending`, Fix date and Edit), adds at most one `!` warning line, and
   never removes Confirm; if it fails the card goes out without it. A second
@@ -90,7 +91,9 @@ dbt models and the agent read it, so numbers agree everywhere.
   and makes Confirm link to it, with the same fail-open rule. Confirm
   re-reads that series inside its transaction and saves the payment
   unlinked when the series is gone or no longer fits, so a link never
-  fails Confirm. Photos and voice
+  fails Confirm. The card is a rich message (`sendRichMessage`, an HTML
+  table): if Telegram refuses it with a 4xx, the plain-text card goes
+  instead; if Telegram does not answer or answers a 5xx, nothing is resent. Photos and voice
   download media first; S3 archive happens only on persist (UUID, then
   PutObject, then INSERT). All state lives in Postgres, so it stays
   stateless. Slash commands (`src/commands.ts` is the table) skip

@@ -7,6 +7,7 @@ import {
   gemini,
   labels,
   ledger,
+  shownDate,
   STRANGER,
   todayToronto,
   uploads,
@@ -21,7 +22,7 @@ vi.mock("../../src/config.js", async () => {
 
 useJourneys();
 
-const REVIEW = ["Confirm", "Discard", "Fix date", "Edit"];
+const REVIEW = ["Confirm", "Discard", "Edit", "Fix date"];
 // Gemini's deposit, withdrawal and move between accounts, in message order.
 const [deposit, withdrawal] = (golden("transfer-withdrawal").recorded as { events: object[] }).events;
 
@@ -31,10 +32,11 @@ describe("logging one purchase", () => {
     await chat.text("14 lunch at Sandwich Shop on Oct 25, didnt pak it, was to tierd, my lunch i mean");
 
     const card = chat.last();
-    expect(card.text.split("\n").slice(0, 3)).toEqual([
-      "Expense · 2026-10-25 · CAD 14.00",
+    expect(card.text.split("\n").slice(0, 4)).toEqual([
+      "Sandwich Shop · $14.00",
+      `Expense · ${shownDate("2026-10-25")} · Fast Food · paid by you · not recurring`,
       "Lunch at Sandwich Shop",
-      "Note: I was too tired and didn't pack my lunch.",
+      "📝 I was too tired and didn't pack my lunch.",
     ]);
     expect(labels(card)).toEqual(REVIEW);
     expect(gemini.calls).toEqual([{ model: "gemini-3.6-flash", kind: "extract" }]);
@@ -66,13 +68,17 @@ describe("logging one purchase", () => {
     const delivery = golden("same-place-lines");
     gemini.extract = delivery.recorded;
     await chat.text((delivery.input as { text: string }).text);
-    expect(chat.last().text).toContain("Merchant: Maple Burger\nVenue: Fast Food\nChannel: DoorDash\n");
+    const [app, appDetails] = chat.last().text.split("\n");
+    expect(app).toMatch(/^Maple Burger · \$/);
+    expect(appDetails).toContain(" · Fast Food · via DoorDash · ");
     await chat.tap(chat.last(), "Confirm");
 
     gemini.extract = golden("text-with-note").recorded;
     await chat.text("14 lunch at Sandwich Shop on Oct 25, didnt pak it, was to tierd, my lunch i mean");
-    expect(chat.last().text).toContain("Merchant: Sandwich Shop\nVenue: Fast Food\n");
-    expect(chat.last().text).not.toContain("Channel:");
+    const [counter, counterDetails] = chat.last().text.split("\n");
+    expect(counter).toMatch(/^Sandwich Shop · \$/);
+    expect(counterDetails).toContain(" · Fast Food · ");
+    expect(counterDetails).not.toContain(" · via ");
     await chat.tap(chat.last(), "Confirm");
 
     expect(
@@ -119,10 +125,11 @@ describe("logging one purchase", () => {
 
     const card = chat.last();
     // A run that crosses midnight may default to either day.
-    const header = card.text.split("\n")[0];
-    expect(header).toMatch(/^Expense · \d{4}-\d{2}-\d{2} · CAD 16\.00$/);
-    const date = header.split(" · ")[1];
-    expect([before, after]).toContain(date);
+    const [title, details] = card.text.split("\n");
+    expect(title).toBe("Lunch and coffee · $16.00");
+    expect(details).toMatch(/^Expense · [A-Z][a-z]{2} \d{1,2}(, \d{4})? · /);
+    const date = [before, after].find((d) => shownDate(d) === details.split(" · ")[1]);
+    expect(date).toBeDefined();
     expect(card.text).toContain("! date defaulted to today");
     await chat.tap(card, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ date }]);
@@ -133,7 +140,9 @@ describe("logging one purchase", () => {
     await chat.text("5 - washing machine, 3 - dryer");
 
     const card = chat.last();
-    expect(card.text).toContain("  Housing / Laundry / needs");
+    expect(card.text.split("\n")).toContain(
+      "Washing machine / Housing / Laundry subcategory defaults to needs | 5.00 | Laundry | needs",
+    );
     expect(card.text).not.toContain("Laundry Supply");
     await chat.tap(card, "Confirm");
     expect(
@@ -155,9 +164,12 @@ describe("logging one purchase", () => {
     );
 
     const [, gear] = chat.replies();
-    expect(gear.text).toContain("Tags: Travel");
-    expect(gear.text).toContain("• Neck pouch — 24.00\n  Shopping / Clothing and accessories / wants");
-    expect(gear.text).toContain("• Luggage tag — 9.00\n  Shopping / Other shopping / wants");
+    const gearLines = gear.text.split("\n");
+    expect(gearLines).toContain("🏷 Travel");
+    expect(gearLines).toContain(
+      "Neck pouch / no rule covers clothing; Clothing and accessories hint is wants | 24.00 | Clothing and accessories | wants",
+    );
+    expect(gearLines).toContain("Luggage tag / no rule covers it and Other shopping has no hint; wants | 9.00 | Other shopping | wants");
     expect(gear.text).not.toContain("Other travel");
     await chat.tap(gear, "Confirm");
     expect(
@@ -181,7 +193,9 @@ describe("logging one purchase", () => {
     );
 
     const [, music] = chat.replies();
-    expect(music.text).toContain("• Music streaming subscription — 11.99\n  Shopping / Memberships / wants");
+    expect(music.text.split("\n")).toContain(
+      "Music streaming subscription / no rule covers subscriptions; Memberships hint is wants | 11.99 | Memberships | wants",
+    );
     expect(music.text).not.toContain("Entertainment and activities");
     await chat.tap(music, "Confirm");
     expect(
@@ -193,10 +207,11 @@ describe("logging one purchase", () => {
   });
 
   it("someone else paying is saved with them as the funder", async () => {
-    gemini.extract = golden("paid-by-family").recorded;
+    const recorded = golden("paid-by-family").recorded as { events: { funded_by: string }[] };
+    gemini.extract = recorded;
     await chat.text("20 dinner at Salad Bar on Oct 24, my family paid");
 
-    expect(chat.last().text).toContain("Funded by: family");
+    expect(chat.last().text.split("\n")[1]).toContain(` · paid by ${recorded.events[0].funded_by} · `);
     await chat.tap(chat.last(), "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ funder: "family", amount: "20.00" }]);
   });
@@ -205,8 +220,7 @@ describe("logging one purchase", () => {
     gemini.extract = { events: [deposit] };
     await chat.text("moved 50 to my emergency fund on Oct 26");
 
-    expect(chat.last().text).toContain("To account: Emergency fund");
-    expect(chat.last().text).not.toContain("From account");
+    expect(chat.last().text.split("\n")[1]).toContain(" · chequing → Emergency fund · ");
     await chat.tap(chat.last(), "Confirm");
     expect(await ledger.transactions()).toMatchObject([
       { type: "transfer", from_account: null, account: "Emergency fund", funder: null, lines: 0 },
@@ -224,8 +238,7 @@ describe("logging one purchase", () => {
       await chat.text("paid 200 extra on my car loan on Oct 28");
 
       expect(gemini.lastSystem.split("\n")).toContain("Accounts: Car loan, Emergency fund, Retirement account");
-      expect(chat.last().text).toContain("To account: Car loan");
-      expect(chat.last().text).not.toContain("From account");
+      expect(chat.last().text.split("\n")[1]).toContain(" · chequing → Car loan · ");
       expect(labels(chat.last())).toEqual(REVIEW);
       await chat.tap(chat.last(), "Confirm");
       expect(await ledger.transactions()).toMatchObject([
@@ -247,17 +260,14 @@ describe("logging one purchase", () => {
     );
 
     const [put, out, move] = chat.replies().slice(-3);
-    expect(put.text).toContain("To account: Emergency fund");
-    expect(put.text).not.toContain("From account");
-    expect(out.text.split("\n").slice(0, 5)).toEqual([
-      "Transfer · 2026-10-27 · CAD 200.00 (2 of 3)",
-      "Transfer from emergency fund",
-      "Recurring: no",
-      "From account: Emergency fund",
-      "To account: chequing",
+    expect(put.text.split("\n")[1]).toContain(" · chequing → Emergency fund · ");
+    expect(out.text.split("\n").slice(0, 3)).toEqual([
+      "Transfer from emergency fund · $200.00 (2 of 3)",
+      `Transfer · ${shownDate("2026-10-27")} · Emergency fund → chequing · not recurring`,
+      "✓ checks passed",
     ]);
     expect(labels(out)).toEqual(REVIEW);
-    expect(move.text).toContain("From account: Emergency fund\nTo account: Retirement account");
+    expect(move.text.split("\n")[1]).toContain(" · Emergency fund → Retirement account · ");
     expect(labels(move)).toEqual(REVIEW);
 
     await chat.tap(put, "Confirm");
@@ -302,13 +312,25 @@ describe("receipts and voice notes", () => {
     expect(labels(chat.last())).toEqual(REVIEW);
   });
 
+  it("the card's Confirm is green, Discard red, and Edit comes before Fix date", async () => {
+    gemini.extract = golden("text-with-note").recorded;
+    await chat.text("14 lunch at Sandwich Shop on Oct 25");
+
+    expect(chat.last().buttons.map((b) => [b.text, b.style])).toEqual([
+      ["Confirm", "success"],
+      ["Discard", "danger"],
+      ["Edit", undefined],
+      ["Fix date", undefined],
+    ]);
+  });
+
   it("a receipt with no printed date is saved without Confirm until a date is given", async () => {
     gemini.extract = golden("receipt-no-date").recorded;
     await chat.photo();
 
     const card = chat.last();
     expect(card.text).toContain("✗ date missing: send YYYY-MM-DD, Aug 10, or yesterday");
-    expect(labels(card)).toEqual(["Discard", "Fix date", "Edit"]);
+    expect(labels(card)).toEqual(["Discard", "Edit", "Fix date"]);
     expect((await ledger.ingestions())[0].status).toBe("pending");
 
     await chat.tap(card, "Fix date");
@@ -322,8 +344,10 @@ describe("receipts and voice notes", () => {
     await chat.photo();
 
     const card = chat.last();
-    expect(card.text).toContain("• Cup final T-shirt — 8.30\n  Shopping / Clothing and accessories / wants");
-    expect(card.text).toContain("• Cup final keychain — 4.00\n  Shopping / Clothing and accessories / wants");
+    const rows = card.text.split("\n");
+    const why = "no rule covers clothing; Clothing and accessories hint is wants";
+    expect(rows).toContain(`Cup final T-shirt / ${why} | 8.30 | Clothing and accessories | wants`);
+    expect(rows).toContain(`Cup final keychain / ${why} | 4.00 | Clothing and accessories | wants`);
     expect(card.text).not.toContain("Entertainment and activities");
     await chat.tap(card, "Fix date");
     await chat.text("yesterday");
@@ -352,9 +376,10 @@ describe("receipts and voice notes", () => {
       expect.objectContaining({ Key: row.media_path, ContentType: "audio/ogg" }),
     ]);
     expect(row.media_path).toMatch(new RegExp(`^voice/\\d{4}-\\d{2}/${row.id}\\.ogg$`));
-    const header = chat.last().text.split("\n")[0];
-    expect(header).toMatch(/^Expense · \d{4}-\d{2}-\d{2} · CAD 3\.25$/);
-    expect([before, after]).toContain(header.split(" · ")[1]);
+    const [title, details] = chat.last().text.split("\n");
+    expect(title).toBe("Coffee Cart · $3.25");
+    expect(details).toMatch(/^Expense · [A-Z][a-z]{2} \d{1,2}(, \d{4})? · /);
+    expect([before, after].map(shownDate)).toContain(details.split(" · ")[1]);
     expect(labels(chat.last())).toEqual(REVIEW);
   });
 });

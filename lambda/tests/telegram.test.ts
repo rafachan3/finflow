@@ -12,10 +12,14 @@ import {
   editMessageReplyMarkup,
   editMessageText,
   esc,
+  REACTION_TIMEOUT_MS,
   largestPhotoFileId,
   reviewKeyboard,
   savedCardKeyboard,
   sendMessage,
+  sendRichMessage,
+  setMessageReaction,
+  TelegramError,
   voiceFileId,
   waitingKeyboard,
 } from "../src/telegram.js";
@@ -23,16 +27,16 @@ import {
 describe("reviewKeyboard", () => {
   const id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
-  it("puts Confirm and Discard on the first row and Fix date and Edit on the second", () => {
+  it("puts a green Confirm and a red Discard on the first row, and Edit then Fix date on the second", () => {
     expect(reviewKeyboard(id)).toEqual({
       inline_keyboard: [
         [
-          { text: "Confirm", callback_data: `c:${id}` },
-          { text: "Discard", callback_data: `d:${id}` },
+          { text: "Confirm", callback_data: `c:${id}`, style: "success" },
+          { text: "Discard", callback_data: `d:${id}`, style: "danger" },
         ],
         [
-          { text: "Fix date", callback_data: `f:${id}` },
           { text: "Edit", callback_data: `e:${id}` },
+          { text: "Fix date", callback_data: `f:${id}` },
         ],
       ],
     });
@@ -41,10 +45,10 @@ describe("reviewKeyboard", () => {
   it("omits Confirm but keeps Edit when confirm is false", () => {
     expect(reviewKeyboard(id, { confirm: false })).toEqual({
       inline_keyboard: [
-        [{ text: "Discard", callback_data: `d:${id}` }],
+        [{ text: "Discard", callback_data: `d:${id}`, style: "danger" }],
         [
-          { text: "Fix date", callback_data: `f:${id}` },
           { text: "Edit", callback_data: `e:${id}` },
+          { text: "Fix date", callback_data: `f:${id}` },
         ],
       ],
     });
@@ -53,7 +57,7 @@ describe("reviewKeyboard", () => {
   it("omits Edit when edit is false", () => {
     expect(reviewKeyboard(id, { confirm: false, edit: false })).toEqual({
       inline_keyboard: [
-        [{ text: "Discard", callback_data: `d:${id}` }],
+        [{ text: "Discard", callback_data: `d:${id}`, style: "danger" }],
         [{ text: "Fix date", callback_data: `f:${id}` }],
       ],
     });
@@ -168,6 +172,19 @@ describe("topics", () => {
     expect(sent(fetchMock, 1).body).not.toHaveProperty("message_thread_id");
   });
 
+  it("sends a rich message into a topic and returns its id", async () => {
+    const fetchMock = answer({ message_id: 9 });
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await sendRichMessage("T", 5, "<p>hi</p>", { inline_keyboard: [] }, { thread: 42 })).toBe(9);
+    expect(sent(fetchMock).url).toBe("https://api.telegram.org/botT/sendRichMessage");
+    expect(sent(fetchMock).body).toEqual({
+      chat_id: 5,
+      rich_message: { html: "<p>hi</p>" },
+      message_thread_id: 42,
+      reply_markup: { inline_keyboard: [] },
+    });
+  });
+
   it("creates a topic and returns its thread id", async () => {
     const fetchMock = answer({ message_thread_id: 77, name: "x", icon_color: 7322096 });
     vi.stubGlobal("fetch", fetchMock);
@@ -213,6 +230,25 @@ describe("topics", () => {
     expect(await botUsername("T")).toBe("journey_bot");
     expect(await botUsername("T")).toBe("journey_bot");
     expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it("sets one emoji reaction on a message", async () => {
+    const fetchMock = answer(true);
+    vi.stubGlobal("fetch", fetchMock);
+    await setMessageReaction("T", 5, 9, "👀");
+    expect(sent(fetchMock).url).toBe("https://api.telegram.org/botT/setMessageReaction");
+    expect(sent(fetchMock).body).toEqual({ chat_id: 5, message_id: 9, reaction: [{ type: "emoji", emoji: "👀" }] });
+  });
+
+  it("setMessageReaction gives up after its timeout", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const fetchMock = vi.fn().mockRejectedValue(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(setMessageReaction("T", 5, 9, "👀")).rejects.toThrow("timeout");
+    expect(REACTION_TIMEOUT_MS).toBe(2000);
+    expect(timeout).toHaveBeenCalledWith(REACTION_TIMEOUT_MS);
+    expect(fetchMock.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    timeout.mockRestore();
   });
 
   it("sets topic mode with setMySettings", async () => {
@@ -366,6 +402,16 @@ describe("message edits", () => {
 
   it("escapes &, < and > for an HTML message", () => {
     expect(esc("Tom & Jerry <3 > 2")).toBe("Tom &amp; Jerry &lt;3 &gt; 2");
+  });
+
+  it("a refused call carries Telegram's status: the HTTP status, or ok=false's error_code", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 502, text: async () => "Bad Gateway" }));
+    const gateway = await sendRichMessage("tok", 1, "<p>x</p>").catch((e: unknown) => e);
+    expect(gateway).toBeInstanceOf(TelegramError);
+    expect((gateway as TelegramError).status).toBe(502);
+
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: false, error_code: 403, description: "Forbidden" }) }));
+    expect(((await sendMessage("tok", 1, "x").catch((e: unknown) => e)) as TelegramError).status).toBe(403);
   });
 
   it("still throws any other refused edit", async () => {

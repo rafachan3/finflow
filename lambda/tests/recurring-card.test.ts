@@ -76,13 +76,13 @@ describe("the card's recurring line and buttons", () => {
   it("links on Confirm with a toggle row, and the toggle swaps Confirm and its label only", () => {
     const keyboard = reviewKeyboard(CARD, { series: { id: 12, name: "Phone bill" } }).inline_keyboard;
     expect(keyboard).toEqual([
-      [{ text: "Confirm", callback_data: `cr:${CARD}:12` }, { text: "Discard", callback_data: `d:${CARD}` }],
-      [{ text: "Fix date", callback_data: `f:${CARD}` }, { text: "Edit", callback_data: `e:${CARD}` }],
+      [{ text: "Confirm", callback_data: `cr:${CARD}:12`, style: "success" }, { text: "Discard", callback_data: `d:${CARD}`, style: "danger" }],
+      [{ text: "Edit", callback_data: `e:${CARD}` }, { text: "Fix date", callback_data: `f:${CARD}` }],
       [{ text: "↻ Phone bill ✓", callback_data: `rt:${CARD}:12` }],
     ]);
     const off = toggleCardSeries(keyboard);
     expect(off).toEqual([
-      [{ text: "Confirm", callback_data: `cx:${CARD}:12` }, keyboard[0][1]],
+      [{ text: "Confirm", callback_data: `cx:${CARD}:12`, style: "success" }, keyboard[0][1]],
       keyboard[1],
       [{ text: "↻ not Phone bill", callback_data: `rt:${CARD}:12` }],
     ]);

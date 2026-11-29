@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { clock, GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL, GEMINI_MODEL, REASK_BUDGET_MS } from "../../src/gemini.js";
 import { golden } from "../golden/golden.js";
 import { sql } from "../integration/db-helpers.js";
-import { chat, gemini, labels, ledger, useJourneys, whileGeminiHangs } from "./harness.js";
+import { chat, gemini, labels, ledger, shownDate, useJourneys, whileGeminiHangs } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
   const { journeyConfig } = await import("./harness.js");
@@ -12,6 +12,8 @@ vi.mock("../../src/config.js", async () => {
 
 useJourneys();
 
+// The corrected lunch card's title and details line.
+const LUNCH_1450 = ["Sandwich Shop · $14.50", `Expense · ${shownDate("2026-10-25")} · Fast Food · paid by you · not recurring`];
 const ASK_EDIT = "Send the correction — amount, category, a line, whatever is wrong.";
 
 async function lunchCard() {
@@ -31,8 +33,8 @@ describe("correcting a card with Edit", () => {
     gemini.patch = golden("edit-amount").recorded;
     await chat.text("it was 14.50");
     const fixed = chat.last();
-    expect(fixed.text.split("\n")[0]).toBe("Expense · 2026-10-25 · CAD 14.50");
-    expect(fixed.text).toContain("Note: I was too tired and didn't pack my lunch.");
+    expect(fixed.text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+    expect(fixed.text.split("\n")).toContain("📝 I was too tired and didn't pack my lunch.");
 
     await chat.tap(fixed, "Confirm");
     expect(await ledger.transactions()).toMatchObject([
@@ -60,7 +62,7 @@ describe("correcting a card with Edit", () => {
     gemini.hang = new Set();
     gemini.patch = golden("edit-amount").recorded;
     await chat.text("it was 14.50");
-    expect(chat.last().text.split("\n")[0]).toBe("Expense · 2026-10-25 · CAD 14.50");
+    expect(chat.last().text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
   });
 
   it("an Edit can say the order went through an app, and another that it did not, and Confirm saves no channel", async () => {
@@ -69,14 +71,14 @@ describe("correcting a card with Edit", () => {
     await chat.tap(card, "Edit");
     gemini.patch = { ...lunch, channel: "DoorDash" };
     await chat.text("it was on doordash");
-    expect(chat.last().text).toContain("Venue: Fast Food\nChannel: DoorDash\n");
+    expect(chat.last().text.split("\n")[1]).toContain(" · Fast Food · via DoorDash · ");
     expect(JSON.parse(gemini.lastUserText[0]).channel).toBeNull();
 
     await chat.tap(chat.last(), "Edit");
     gemini.patch = { ...lunch, channel: null };
     await chat.text("no, I picked it up at the counter");
     expect(JSON.parse(gemini.lastUserText[0]).channel).toBe("DoorDash");
-    expect(chat.last().text).not.toContain("Channel:");
+    expect(chat.last().text.split("\n")[1]).not.toContain(" · via ");
 
     await chat.tap(chat.last(), "Confirm");
     expect(await sql("select channel_id from transactions")).toEqual([{ channel_id: null }]);
@@ -91,7 +93,7 @@ describe("correcting a card with Edit", () => {
     await chat.text("no, I took it out of the emergency fund");
 
     const fixed = chat.last();
-    expect(fixed.text).toContain("From account: Emergency fund\nTo account: chequing");
+    expect(fixed.text.split("\n")[1]).toContain(" · Emergency fund → chequing · ");
     await chat.tap(fixed, "Confirm");
     expect(await ledger.transactions()).toMatchObject([
       { type: "transfer", from_account: "Emergency fund", account: null },
@@ -111,8 +113,9 @@ describe("correcting a card with Edit", () => {
 
     expect(gemini.calls.slice(callsBefore)).toEqual([{ model: "gemini-3.6-flash", kind: "patch" }]);
     const fixed = chat.last();
-    expect(fixed.text).toContain("/ needs");
-    expect(fixed.text).toContain("owner says it is a need");
+    expect(fixed.text.split("\n")).toContain(
+      "Sub / owner says it is a need | 14.50 | Takeout / Quick Service › Meals & Prepared Food | needs",
+    );
 
     await chat.tap(fixed, "Confirm");
     expect(await ledger.items()).toMatchObject([{ bucket: "needs" }]);
@@ -150,7 +153,8 @@ describe("correcting a card with Edit", () => {
 
   it("a correction whose answer lost every line fails visibly and keeps the stored card, not a made-up line", async () => {
     const card = await lunchCard();
-    const line = card.text.split("\n").find((l) => l.startsWith("• "))!;
+    const line = card.text.split("\n").find((l) => l.startsWith("Sub"))!;
+    expect(line).toMatch(/ \| 14\.00 \| /);
     await chat.tap(card, "Edit");
     const patched = golden("edit-amount").recorded as { items: unknown[] };
     gemini.patch = { ...patched, items: [] };
@@ -177,7 +181,7 @@ describe("correcting a card with Edit", () => {
     expect(gemini.calls).toHaveLength(callsBefore);
     expect((await ledger.ingestions())[0].status).toBe("pending");
     expect(chat.last().text.split("\n")[0]).toBe(header);
-    expect(labels(chat.last())).toEqual(["Confirm", "Discard", "Fix date", "Edit"]);
+    expect(labels(chat.last())).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
   });
 
   it("a voice note sent while waiting for a correction is the correction", async () => {
@@ -191,7 +195,7 @@ describe("correcting a card with Edit", () => {
     expect(gemini.calls.slice(callsBefore).map((c) => c.kind)).toEqual(["transcribe", "patch"]);
     expect(gemini.lastUserText[1]).toBe("it was fourteen fifty");
     const fixed = chat.last();
-    expect(fixed.text.split("\n")[0]).toBe("Expense · 2026-10-25 · CAD 14.50");
+    expect(fixed.text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
     expect(await ledger.ingestions()).toMatchObject([{ source: "text", status: "pending" }]);
 
     await chat.tap(fixed, "Confirm");
@@ -269,6 +273,6 @@ describe("correcting a card with Edit", () => {
 
     gemini.patch = golden("edit-amount").recorded;
     await chat.text("it was 14.50");
-    expect(chat.last().text.split("\n")[0]).toBe("Expense · 2026-10-25 · CAD 14.50");
+    expect(chat.last().text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
   });
 });

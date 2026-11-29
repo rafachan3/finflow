@@ -1,16 +1,23 @@
 import { commandMenu } from "./commands.js";
 
 /**
- * Telegram answered and refused the call (an HTTP error status or ok=false),
- * so it did not happen. A network error or timeout is not one of these: the
- * call may have gone through.
+ * Telegram answered with an error (an HTTP error status or ok=false). A 4xx
+ * means the call did not happen; a 5xx from a gateway may come after it did.
+ * A network error or timeout is not one of these: the call may have gone
+ * through.
  */
-export class TelegramError extends Error {}
+export class TelegramError extends Error {
+  /** The HTTP status, or ok=false's error_code. */
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
 
 async function callTelegram(
   botToken: string,
   method: string,
   body: Record<string, unknown>,
+  timeoutMs?: number,
 ): Promise<{ ok?: boolean; description?: string; result?: unknown }> {
   const res = await fetch(
     `https://api.telegram.org/bot${botToken}/${method}`,
@@ -18,6 +25,7 @@ async function callTelegram(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      ...(timeoutMs !== undefined ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     },
   );
 
@@ -25,17 +33,20 @@ async function callTelegram(
     const text = await res.text().catch(() => "");
     throw new TelegramError(
       `Telegram ${method} HTTP ${res.status}${text ? `: ${text}` : ""}`,
+      res.status,
     );
   }
 
   const data = (await res.json()) as {
     ok?: boolean;
+    error_code?: number;
     description?: string;
     result?: unknown;
   };
   if (!data.ok) {
     throw new TelegramError(
       `Telegram ${method} ok=false${data.description ? `: ${data.description}` : ""}`,
+      data.error_code,
     );
   }
   return data;
@@ -80,6 +91,20 @@ export function esc(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
+async function postSend(
+  botToken: string,
+  method: string,
+  body: Record<string, unknown>,
+  replyMarkup: object | undefined,
+): Promise<number | undefined> {
+  if (replyMarkup !== undefined) {
+    body.reply_markup = replyMarkup;
+  }
+  const { result } = await callTelegram(botToken, method, body);
+  const id = (result as { message_id?: unknown } | undefined)?.message_id;
+  return typeof id === "number" ? id : undefined;
+}
+
 /** Sends a message; its message_id, when Telegram returns one. */
 export async function sendMessage(
   botToken: string,
@@ -88,17 +113,22 @@ export async function sendMessage(
   replyMarkup?: object,
   format: Format = {},
 ): Promise<number | undefined> {
-  const body: Record<string, unknown> = {
-    chat_id: chatId,
-    text,
-    ...formatFields(format),
-  };
-  if (replyMarkup !== undefined) {
-    body.reply_markup = replyMarkup;
-  }
-  const { result } = await callTelegram(botToken, "sendMessage", body);
-  const id = (result as { message_id?: unknown } | undefined)?.message_id;
-  return typeof id === "number" ? id : undefined;
+  return postSend(botToken, "sendMessage", { chat_id: chatId, text, ...formatFields(format) }, replyMarkup);
+}
+
+/**
+ * Sends a rich message (tables and headings), whose body is HTML in the
+ * `rich_message` field, never `text` or `parse_mode`. Its message_id, when
+ * Telegram returns one.
+ */
+export async function sendRichMessage(
+  botToken: string,
+  chatId: number,
+  html: string,
+  replyMarkup?: object,
+  format: Pick<Format, "silent" | "thread"> = {},
+): Promise<number | undefined> {
+  return postSend(botToken, "sendRichMessage", { chat_id: chatId, rich_message: { html }, ...formatFields(format) }, replyMarkup);
 }
 
 /**
@@ -148,6 +178,25 @@ export async function editMessageText(
 /** Deletes a sent message; Telegram refuses one older than 48 hours. */
 export async function deleteMessage(botToken: string, chatId: number, messageId: number): Promise<void> {
   await postTelegram(botToken, "deleteMessage", { chat_id: chatId, message_id: messageId });
+}
+
+/** A reaction is a courtesy: it never holds up the card behind it for longer than this. */
+export const REACTION_TIMEOUT_MS = 2000;
+
+/** Sets one emoji reaction on a message, replacing the bot's earlier one; a refusal or timeout throws. */
+export async function setMessageReaction(
+  botToken: string,
+  chatId: number,
+  messageId: number,
+  emoji: string,
+  timeoutMs = REACTION_TIMEOUT_MS,
+): Promise<void> {
+  await callTelegram(
+    botToken,
+    "setMessageReaction",
+    { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] },
+    timeoutMs,
+  );
 }
 
 /** Sets the bot's command menu to the command table. Run by the deploy workflow. */
@@ -252,7 +301,7 @@ export async function answerCallbackQuery(
   }
 }
 
-type Button = { text: string; callback_data: string };
+type Button = { text: string; callback_data: string; style?: "success" | "danger" };
 /** A button that only shows a state: Telegram greys it out and sends nothing on a tap. */
 type InertButton = { text: string; disabled: Record<string, never> };
 
@@ -277,15 +326,14 @@ export function reviewKeyboard(
   const first: Button[] = [];
   if (confirm) {
     const data = series ? `cr:${ingestionId}:${series.id}` : `c:${ingestionId}`;
-    first.push({ text: "Confirm", callback_data: data });
+    first.push({ text: "Confirm", callback_data: data, style: "success" });
   }
-  first.push({ text: "Discard", callback_data: `d:${ingestionId}` });
-  const second: Button[] = [
-    { text: "Fix date", callback_data: `f:${ingestionId}` },
-  ];
+  first.push({ text: "Discard", callback_data: `d:${ingestionId}`, style: "danger" });
+  const second: Button[] = [];
   if (edit) {
     second.push({ text: "Edit", callback_data: `e:${ingestionId}` });
   }
+  second.push({ text: "Fix date", callback_data: `f:${ingestionId}` });
   const rows = [first, second];
   if (series) {
     rows.push([{ text: seriesLabel(series.name, true), callback_data: `rt:${ingestionId}:${series.id}` }]);

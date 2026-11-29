@@ -561,7 +561,7 @@ export function fundingSourceToPersist(
 }
 
 /** The " (k of n)" a card header shows; empty unless the message made 2+ cards. */
-function positionLabel(position?: { index: number; count: number }): string {
+export function positionLabel(position?: { index: number; count: number }): string {
   return position && position.count > 1
     ? ` (${position.index + 1} of ${position.count})`
     : "";
@@ -663,6 +663,14 @@ export function merchantHint(frequent: { name: string; count: number } | null): 
   return `You've bought from ${name} ${count} times. Send /addmerchant ${name} to track it.`;
 }
 
+/** The card line for an overload-fallback read: totals hold, classification wobbles. */
+export function lighterModelNotice(extraction: Extraction): string | null {
+  const models = [extraction.meta?.model, extraction.meta?.bucket_model];
+  return models.some((m) => m?.includes("-lite"))
+    ? "! read by a lighter model while Gemini was busy — check categories and buckets"
+    : null;
+}
+
 export function formatPreview(
   extraction: Extraction,
   checks: CheckResult,
@@ -731,13 +739,8 @@ export function formatPreview(
     lines.push(`! ${w}`);
   }
   if (hint) lines.push(`💡 ${hint}`);
-  // Lite is the overload fallback: totals hold, classification wobbles.
-  const models = [extraction.meta?.model, extraction.meta?.bucket_model];
-  if (models.some((m) => m?.includes("-lite"))) {
-    lines.push(
-      "! read by a lighter model while Gemini was busy — check categories and buckets",
-    );
-  }
+  const lighter = lighterModelNotice(extraction);
+  if (lighter) lines.push(lighter);
   for (const e of checks.errors) {
     lines.push(`✗ ${e}`);
   }

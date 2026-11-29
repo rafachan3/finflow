@@ -10,7 +10,14 @@ vi.mock("../../src/config.js", async () => {
 
 useJourneys();
 
-const REVIEW = ["Confirm", "Discard", "Fix date", "Edit"];
+const REVIEW = ["Confirm", "Discard", "Edit", "Fix date"];
+
+/** The cells after the Item cell (`$`, Category, Bucket) of the card's row for this item. */
+function rowOf(text: string, item: string): string[] | undefined {
+  // Only a table row has cells: the description line can carry the same name.
+  const row = text.split("\n").find((l) => l.includes(" | ") && l.split(" | ")[0].split(" / ")[0] === item);
+  return row?.split(" | ").slice(1);
+}
 
 describe("several purchases in one message", () => {
   it("two stores become two labelled cards, each saved on its own Confirm", async () => {
@@ -19,8 +26,8 @@ describe("several purchases in one message", () => {
 
     const [first, second] = chat.replies();
     expect(chat.replies()).toHaveLength(2);
-    expect(first.text.split("\n")[0]).toMatch(/CAD 3\.00 \(1 of 2\)$/);
-    expect(second.text.split("\n")[0]).toMatch(/CAD 5\.00 \(2 of 2\)$/);
+    expect(first.text.split("\n")[0]).toBe("Dollar Corner · $3.00 (1 of 2)");
+    expect(second.text.split("\n")[0]).toBe("Acme Mart Pharmacy · $5.00 (2 of 2)");
     expect(labels(first)).toEqual(REVIEW);
     expect(labels(second)).toEqual(REVIEW);
 
@@ -54,8 +61,8 @@ describe("several purchases in one message", () => {
     const card = chat.last();
     expect(card.text).not.toMatch(/of \d\)/);
     // The recording's service fee and tip are shared into the two lines.
-    expect(card.text).toContain("• Burger — 21.31");
-    expect(card.text).toContain("• Poutine — 7.99");
+    expect(rowOf(card.text, "Burger")?.[0]).toBe("21.31");
+    expect(rowOf(card.text, "Poutine")?.[0]).toBe("7.99");
 
     await chat.tap(card, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "29.30", lines: 2 }]);
@@ -103,9 +110,10 @@ describe("several purchases in one message", () => {
 
     const [first, second] = chat.replies();
     expect(chat.replies()).toHaveLength(2);
-    expect(first.text.split("\n")[0]).toMatch(/CAD 120\.00 \(1 of 2\)$/);
-    expect(first.text).toContain("Funded by: family");
-    expect(second.text.split("\n")[0]).toMatch(/CAD 6\.00 \(2 of 2\)$/);
+    expect(first.text.split("\n")[0]).toBe("Fees · $120.00 (1 of 2)");
+    const [{ funded_by: funder }] = (gemini.extract as { events: { funded_by: string }[] }).events;
+    expect(first.text.split("\n")[1]).toContain(` · paid by ${funder} · `);
+    expect(second.text.split("\n")[0]).toBe("Coffee and snack · $6.00 (2 of 2)");
     expect(first.text + second.text).not.toContain("✗");
     expect(first.text).toContain("! total 126.00 included 6.00 from the other funder's card; using 120.00");
     expect(second.text).not.toContain("! total");
@@ -141,9 +149,9 @@ describe("several purchases in one message", () => {
     await chat.text("groceries at Acme Mart Wholesale 40, and got paid 200 salary");
 
     const [expense, income] = chat.replies();
-    expect(expense.text).toMatch(/^Expense · .* \(1 of 2\)/);
-    expect(income.text).toMatch(/^Income · .* \(2 of 2\)/);
-    expect(income.text).toContain("Income source: Salary");
+    expect(expense.text).toMatch(/^.* \(1 of 2\)\nExpense · /);
+    expect(income.text).toMatch(/^.* \(2 of 2\)\nIncome · /);
+    expect(income.text.split("\n")[1]).toContain(" · from Salary · ");
 
     await chat.tap(expense, "Confirm");
     await chat.tap(income, "Confirm");
@@ -184,7 +192,7 @@ describe("several purchases in one message", () => {
     expect(kinds()).toEqual(["extract", "reask"]);
     const [, card] = chat.replies();
     expect(labels(card)).toEqual(REVIEW);
-    expect(card.text).toContain("• Pharmacy items — 5.00\n  Health and wellness / Medical / ");
+    expect(rowOf(card.text, "Pharmacy items")?.slice(0, 2)).toEqual(["5.00", "Medical"]);
     expect(card.text).not.toContain("the reader gave no items");
     expect(card.text).not.toContain("✗");
 
@@ -205,7 +213,7 @@ describe("several purchases in one message", () => {
     expect(warnings).toEqual([
       "! the reader gave no items for this purchase; one item was made from its total: check its category",
     ]);
-    expect(card.text).toContain("• Corner Pharmacy purchase — 5.00\n  Shopping / Other shopping / wants");
+    expect(rowOf(card.text, "Corner Pharmacy purchase")).toEqual(["5.00", "Other shopping", "wants"]);
     expect(card.text).not.toContain("✗");
 
     await chat.tap(card, "Edit");
@@ -215,7 +223,7 @@ describe("several purchases in one message", () => {
     };
     await chat.text("it was medicine");
     const fixed = chat.last();
-    expect(fixed.text).toContain("  Health and wellness / Medical");
+    expect(rowOf(fixed.text, "Pharmacy items")?.[1]).toBe("Medical");
     expect(fixed.text).not.toContain("the reader gave no items");
 
     await chat.tap(fixed, "Confirm");
@@ -243,13 +251,13 @@ describe("several purchases in one message", () => {
     gemini.patch = { ...noItems, notes: "needed it today", items: [made] };
     await chat.text("add a note: needed it today");
     const edited = chat.last();
-    expect(edited.text).toContain("Note: needed it today");
+    expect(edited.text.split("\n")).toContain("📝 needed it today");
     expect(edited.text).toContain("! the reader gave no items for this purchase; one item was made from its total: check its category");
 
     await chat.tap(edited, "Edit");
     gemini.patch = { ...noItems, items: [{ ...made, category: "Health and wellness", subcategory: "Medical" }] };
     await chat.text("it was medicine");
-    expect(chat.last().text).toContain("  Health and wellness / Medical");
+    expect(rowOf(chat.last().text, "Corner Pharmacy purchase")?.[1]).toBe("Medical");
     expect(chat.last().text).not.toContain("the reader gave no items");
   });
 

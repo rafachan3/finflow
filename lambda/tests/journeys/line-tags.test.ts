@@ -17,6 +17,9 @@ type Event = { tags: string[]; items: Line[] };
 const CAPTION = "road trip snacks, we left before sunrise; the bananas were for Partner, she skipped breakfast";
 const receipt = () => (golden("receipt-line-tag").recorded as { events: Event[] }).events[0];
 
+/** The card's lines that show a tag: the purchase's own `🏷` line and any item row with ` / 🏷 `. */
+const tagLines = (text: string) => text.split("\n").filter((l) => l.includes("🏷"));
+
 /** Makes every pending card look saved before line tags: its lines have no `tags` key. */
 async function asPreLineTagCards(): Promise<void> {
   await sql(
@@ -36,11 +39,10 @@ describe("tags for one line or the whole message", () => {
     gemini.extract = golden("receipt-line-tag").recorded;
     await chat.photo(CAPTION);
 
-    const card = chat.last().text.split("\n");
-    expect(card).toContain("Tags: Travel");
-    const bananas = card.indexOf("• Bananas — 1.95");
-    expect(card.slice(bananas + 1, bananas + 4)).toContain("  Tags: Partner");
-    expect(card.filter((l) => l.trim().startsWith("Tags:"))).toEqual(["Tags: Travel", "  Tags: Partner"]);
+    const card = chat.last().text;
+    const bananas = card.split("\n").find((l) => l.startsWith("Bananas"))!;
+    expect(bananas.split(" | ")[0]).toContain(" / 🏷 Partner");
+    expect(tagLines(card)).toEqual(["🏷 Travel", bananas]);
 
     await chat.tap(chat.last(), "Confirm");
     expect(await ledger.lineTags()).toEqual([
@@ -61,8 +63,7 @@ describe("tags for one line or the whole message", () => {
     gemini.extract = { events: [everyLine] };
     await chat.photo("road trip snacks");
 
-    const card = chat.last().text.split("\n");
-    expect(card.filter((l) => l.trim().startsWith("Tags:"))).toEqual(["Tags: Travel"]);
+    expect(tagLines(chat.last().text)).toEqual(["🏷 Travel"]);
     await chat.tap(chat.last(), "Confirm");
     expect((await ledger.lineTags()).map((l) => [l.own, l.effective])).toEqual([
       [[], ["Travel"]],
@@ -78,7 +79,7 @@ describe("tags for one line or the whole message", () => {
 
     const card = chat.last().text;
     expect(card).toContain('! tag "Neighbour" is not in lookup; "Bananas" will save without it');
-    expect(card.split("\n").filter((l) => l.trim().startsWith("Tags:"))).toEqual(["Tags: Travel"]);
+    expect(tagLines(card)).toEqual(["🏷 Travel"]);
     expect(labels(chat.last())).toContain("Confirm");
 
     await chat.tap(chat.last(), "Confirm");
@@ -94,7 +95,7 @@ describe("tags for one line or the whole message", () => {
     const [transfer] = (golden("transfer-withdrawal").recorded as { events: object[] }).events;
     gemini.extract = { events: [{ ...transfer, tags: ["Travel"] }] };
     await chat.text("moved 50 to my emergency fund on Oct 26 for the trip");
-    expect(chat.last().text).toContain("Tags: Travel");
+    expect(chat.last().text.split("\n")).toContain("🏷 Travel");
     await chat.tap(chat.last(), "Confirm");
 
     expect(await ledger.transactionTags()).toEqual([{ type: "transfer", tags: ["Travel"] }]);
@@ -108,10 +109,10 @@ describe("tags for one line or the whole message", () => {
     gemini.patch = withLineTags(receipt(), { "Sparkling Water": ["Partner"] });
     await chat.text("the sparkling water was for Partner, not the bananas");
 
-    const card = chat.last().text.split("\n");
-    const water = card.indexOf("• Sparkling Water — 8.03");
-    expect(card.slice(water + 1, water + 4)).toContain("  Tags: Partner");
-    expect(card.filter((l) => l.trim().startsWith("Tags:"))).toEqual(["Tags: Travel", "  Tags: Partner"]);
+    const card = chat.last().text;
+    const water = card.split("\n").find((l) => l.startsWith("Sparkling Water") && l.includes(" | 8.03 | "))!;
+    expect(water.split(" | ")[0]).toContain(" / 🏷 Partner");
+    expect(tagLines(card)).toEqual(["🏷 Travel", water]);
 
     await chat.tap(chat.last(), "Confirm");
     expect((await ledger.lineTags()).map((l) => [l.description, l.own])).toEqual([
@@ -128,9 +129,8 @@ describe("tags for one line or the whole message", () => {
 
     await chat.text("/pending");
     const [resent] = chat.replies().slice(-2);
-    const card = resent.text.split("\n");
-    expect(card).toContain("• Bananas — 1.95");
-    expect(card.filter((l) => l.trim().startsWith("Tags:"))).toEqual(["Tags: Travel"]);
+    expect(resent.text.split("\n").some((l) => l.startsWith("Bananas") && l.includes(" | 1.95 | "))).toBe(true);
+    expect(tagLines(resent.text)).toEqual(["🏷 Travel"]);
     await chat.tap(resent, "Confirm");
     expect((await ledger.lineTags()).map((l) => [l.description, l.own, l.effective])).toEqual([
       ["Bananas", [], ["Travel"]],

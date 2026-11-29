@@ -77,6 +77,7 @@ import {
   type Keyboard,
   type MentionTap,
 } from "./mentions.js";
+import { formatCard } from "./card.js";
 import { cardSeries, type CardSeries } from "./recurring-card.js";
 import { handleDigestTap, parseDigestTap } from "./recurring-digest.js";
 import { handleRecurringTap, answerPrompt, parseRecurringTap, savedKeyboard, sendRecurringList } from "./recurring-menu.js";
@@ -95,6 +96,10 @@ import {
   reviewKeyboard,
   savedCardKeyboard,
   sendMessage,
+  sendRichMessage,
+  REACTION_TIMEOUT_MS,
+  setMessageReaction,
+  TelegramError,
   topicThread,
   toggleCardSeries,
   topicLink,
@@ -160,6 +165,27 @@ const NOTHING_PENDING = "No pending cards.";
 
 const GEMINI_OVERLOADED =
   "Gemini is overloaded right now. Send it again in a minute.";
+
+/** Reactions on the owner's own message: read and sent to Gemini, card out, or nothing saved. */
+const SEEN = "👀";
+const DONE = "👍";
+const FAILED = "😢";
+
+/**
+ * Best effort: a refused or slow reaction is logged and never holds up the reply.
+ * It also gets only the Lambda's time left less 1 s, so a closing reaction after
+ * a late reply cannot run the Lambda past its timeout and make Telegram resend.
+ */
+async function react(botToken: string, message: TelegramMessage, emoji: string): Promise<void> {
+  if (message.message_id === undefined) return;
+  const timeLeft = geminiDeadline.at + REPLY_MARGIN_MS - Date.now() - 1_000;
+  if (timeLeft <= 0) return;
+  try {
+    await setMessageReaction(botToken, message.chat.id, message.message_id, emoji, Math.min(REACTION_TIMEOUT_MS, timeLeft));
+  } catch (err) {
+    console.error("reaction error", err);
+  }
+}
 
 /** Server overload or a hang that survived generateJson's retries is not the owner's input. */
 function failureReply(err: unknown, fallback: string): string {
@@ -357,12 +383,13 @@ async function handleAwaitingDate(
 
 async function handleAwaitingEdit(
   text: string,
-  chatId: number,
+  message: TelegramMessage,
   config: Awaited<ReturnType<typeof getConfig>>,
   awaiting: Awaiting,
   from?: string,
   thread?: number,
 ): Promise<APIGatewayProxyResultV2> {
+  const chatId = message.chat.id;
   try {
     const today = todayToronto();
     const taxonomy = await loadTaxonomy();
@@ -384,16 +411,19 @@ async function handleAwaitingEdit(
         waitingKeyboard(awaiting.id),
         { thread },
       );
+      await react(config.botToken, message, FAILED);
       return ok("ok");
     }
 
     const applied = await applyIngestionEdit(awaiting.id, extraction);
     if (!applied) {
       await sendMessage(config.botToken, chatId, await handledAck(awaiting.id), undefined, { thread });
+      await react(config.botToken, message, DONE);
       return ok("ok");
     }
 
     await sendCorrectedCard(config.botToken, chatId, awaiting, extraction, checks, thread);
+    await react(config.botToken, message, DONE);
     return ok("ok");
   } catch (err) {
     console.error("edit extract error", err);
@@ -404,6 +434,7 @@ async function handleAwaitingEdit(
       waitingKeyboard(awaiting.id),
       { thread },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
 }
@@ -436,6 +467,7 @@ async function handleAwaitingVoiceEdit(
         waitingKeyboard(awaiting.id),
         { thread },
       );
+      await react(config.botToken, message, FAILED);
       return ok("ok");
     }
   } catch (err) {
@@ -447,19 +479,22 @@ async function handleAwaitingVoiceEdit(
       waitingKeyboard(awaiting.id),
       { thread },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
   if (!text) {
     await sendMessage(config.botToken, message.chat.id, WAITING_EDIT, waitingKeyboard(awaiting.id), { thread });
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
-  return await handleAwaitingEdit(text, message.chat.id, config, awaiting, model, thread);
+  return await handleAwaitingEdit(text, message, config, awaiting, model, thread);
 }
 
 /**
- * A saved row's card: the preview, any implausible-date or likely-duplicate
- * warning, any merchant hint, and the buttons its checks allow. Sent in
- * `thread` when given; the row records the card's message id.
+ * A saved row's card: the rich card (the plain preview if Telegram refuses
+ * it), any implausible-date or likely-duplicate warning, any merchant hint,
+ * and the buttons its checks allow. Sent in `thread` when given; the row
+ * records the card's message id.
  */
 async function sendCard(
   botToken: string,
@@ -503,13 +538,28 @@ async function sendCard(
   }
   // A warning or hint only adds a line; Confirm still follows the checks alone.
   const shown = { ...checks, warnings: [...checks.warnings, ...dates, ...duplicates] };
-  const messageId = await sendMessage(
-    botToken,
-    chatId,
-    formatPreview(extraction, shown, opts.position, hint, series ?? undefined),
-    reviewKeyboard(ingestionId, { confirm, series: series ?? undefined }),
-    { thread: opts.thread },
-  );
+  const keyboard = reviewKeyboard(ingestionId, { confirm, series: series ?? undefined });
+  let messageId: number | undefined;
+  try {
+    messageId = await sendRichMessage(
+      botToken,
+      chatId,
+      formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined),
+      keyboard,
+      { thread: opts.thread },
+    );
+  } catch (err) {
+    // Only a 4xx refusal falls back: no answer or a 5xx may still have delivered it, and a resend would show two cards.
+    if (!(err instanceof TelegramError && err.status !== undefined && err.status >= 400 && err.status < 500)) throw err;
+    console.error("rich card refused", err);
+    messageId = await sendMessage(
+      botToken,
+      chatId,
+      formatPreview(extraction, shown, opts.position, hint, series ?? undefined),
+      keyboard,
+      { thread: opts.thread },
+    );
+  }
   if (messageId === undefined) return;
   try {
     await setIngestionCardMessage(ingestionId, messageId);
@@ -757,6 +807,8 @@ async function offerEvents(args: {
     }));
     const inserted = await insertPendingIngestions(rows);
     if (inserted === "duplicate") {
+      // Telegram resent an update whose card is already out.
+      await react(args.config.botToken, args.update.message!, DONE);
       return ok("duplicate");
     }
     // Buttons carry the id the database returned, as before.
@@ -809,6 +861,7 @@ async function offerEvents(args: {
       console.error("card send error", err);
     }
   }
+  await react(botToken, args.update.message!, persisted.length > 0 ? DONE : FAILED);
   return ok("ok");
 }
 
@@ -817,6 +870,7 @@ async function handlePhoto(
   config: Awaited<ReturnType<typeof getConfig>>,
 ): Promise<APIGatewayProxyResultV2> {
   const message = update.message!;
+  await react(config.botToken, message, SEEN);
   try {
     const file = await downloadTelegramFile(
       config.botToken,
@@ -845,6 +899,7 @@ async function handlePhoto(
       undefined,
       { thread: topicThread(message) },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
 }
@@ -854,6 +909,7 @@ async function handleVoice(
   config: Awaited<ReturnType<typeof getConfig>>,
 ): Promise<APIGatewayProxyResultV2> {
   const message = update.message!;
+  await react(config.botToken, message, SEEN);
   try {
     const file = await downloadTelegramFile(
       config.botToken,
@@ -882,6 +938,7 @@ async function handleVoice(
       undefined,
       { thread: topicThread(message) },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
 }
@@ -929,6 +986,7 @@ async function handleMessage(
     const text = message.text?.trim();
     if (!text) {
       if (awaiting.status === "awaiting_edit" && message.voice) {
+        await react(config.botToken, message, SEEN);
         return await handleAwaitingVoiceEdit(message, config, awaiting);
       }
       await sendMessage(
@@ -941,9 +999,10 @@ async function handleMessage(
       return ok("ok");
     }
     if (awaiting.status === "awaiting_edit") {
+      await react(config.botToken, message, SEEN);
       return await handleAwaitingEdit(
         text,
-        message.chat.id,
+        message,
         config,
         awaiting,
         undefined,
@@ -972,6 +1031,7 @@ async function handleMessage(
     return ok("ignored");
   }
 
+  await react(config.botToken, message, SEEN);
   try {
     const today = todayToronto();
     const taxonomy = await loadTaxonomy();
@@ -988,6 +1048,7 @@ async function handleMessage(
       undefined,
       { thread: topicThread(message) },
     );
+    await react(config.botToken, message, FAILED);
     return ok("ok");
   }
 }

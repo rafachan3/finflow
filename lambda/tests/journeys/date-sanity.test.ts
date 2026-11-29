@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { golden } from "../golden/golden.js";
-import { chat, gemini, labels, ledger, todayToronto, useJourneys } from "./harness.js";
+import { chat, gemini, labels, ledger, shownDate, todayToronto, useJourneys } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
   const { journeyConfig } = await import("./harness.js");
@@ -10,7 +10,7 @@ vi.mock("../../src/config.js", async () => {
 
 useJourneys();
 
-const REVIEW = ["Confirm", "Discard", "Fix date", "Edit"];
+const REVIEW = ["Confirm", "Discard", "Edit", "Fix date"];
 
 /** Today (Toronto) moved by whole days. */
 function daysFromToday(days: number): string {
@@ -36,7 +36,7 @@ describe("date sanity warning", () => {
     await chat.photo();
     const card = chat.last();
     expect(dateWarnings(card.text)).toEqual([YEAR_AGO]);
-    expect(card.text).toContain("Confirm to save");
+    expect(card.text).toContain("✓ categories");
     expect(labels(card)).toEqual(REVIEW);
 
     const before = chat.replies().length;
@@ -91,7 +91,7 @@ describe("date sanity warning", () => {
     await chat.tap(chat.last(), "Fix date");
     await chat.text(good);
     expect(dateWarnings(chat.last().text)).toEqual([]);
-    expect(chat.last().text.split("\n")[0]).toContain(good);
+    expect(chat.last().text.split("\n")[1]).toContain(` · ${shownDate(good)} · `);
     expect(labels(chat.last())).toEqual(REVIEW);
 
     const [event] = lunchOn(good).events;
@@ -105,6 +105,6 @@ describe("date sanity warning", () => {
     gemini.extract = lunchOn(null);
     await chat.photo();
     expect(dateWarnings(chat.last().text)).toEqual([]);
-    expect(labels(chat.last())).toEqual(["Discard", "Fix date", "Edit"]);
+    expect(labels(chat.last())).toEqual(["Discard", "Edit", "Fix date"]);
   });
 });
