@@ -4029,6 +4029,8 @@ arrived nothing told the owner the bot had it.
 - **Best effort with a 2 s cap:** a refused or slow reaction is logged and the
   card still goes out. ✅ is not an allowed reaction emoji (400
   `REACTION_INVALID`); 👀, 👍 and 😢 are.
+  Each reaction is also capped by the Lambda's time left less 1 s, and skipped
+  when none is left, so the closing 👍/😢 never eats the reply margin.
 - **Live checks (test bot, 2026-11-27):** reactions set by the bot raised no
   notification on a locked phone, so three states per expense cost no pings.
   Set while the phone was offline, only the latest reaction showed on

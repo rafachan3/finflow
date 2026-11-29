@@ -189,12 +189,13 @@ export async function setMessageReaction(
   chatId: number,
   messageId: number,
   emoji: string,
+  timeoutMs = REACTION_TIMEOUT_MS,
 ): Promise<void> {
   await callTelegram(
     botToken,
     "setMessageReaction",
     { chat_id: chatId, message_id: messageId, reaction: [{ type: "emoji", emoji }] },
-    REACTION_TIMEOUT_MS,
+    timeoutMs,
   );
 }
 

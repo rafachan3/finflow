@@ -41,6 +41,7 @@ vi.mock("../src/telegram.js", async (importActual) => ({
   // card.ts escapes with esc from this module, and sendCard falls back on a real TelegramError.
   esc: (await importActual<typeof import("../src/telegram.js")>()).esc,
   TelegramError: (await importActual<typeof import("../src/telegram.js")>()).TelegramError,
+  REACTION_TIMEOUT_MS: (await importActual<typeof import("../src/telegram.js")>()).REACTION_TIMEOUT_MS,
   editForumTopic: vi.fn(),
   answerCallbackQuery: vi.fn(),
   reviewKeyboard: vi.fn((id: string) => ({ confirm: id })),
@@ -93,6 +94,7 @@ import {
   reviewKeyboard,
   sendMessage,
   sendRichMessage,
+  setMessageReaction,
   voiceFileId,
   waitingKeyboard,
 } from "../src/telegram.js";
@@ -1163,6 +1165,24 @@ describe("extraction failures", () => {
       "t",
       1,
       "Couldn't parse that. Try again in a sentence.", undefined, { thread: undefined });
+  });
+});
+
+describe("the closing reaction", () => {
+  const purchase = { update_id: 45, message: { message_id: 7, chat: { id: 1 }, text: "14.00 lunch at Sandwich Shop" } };
+  const closing = () => vi.mocked(setMessageReaction).mock.calls.filter((c) => c[3] === "👍");
+
+  it("gets a shorter timeout when little of the Lambda's time is left, and is skipped when none is", async () => {
+    await handler(event(purchase), { getRemainingTimeInMillis: () => 1_500 });
+    expect(sendRichMessage).toHaveBeenCalled();
+    const timeout = closing()[0][4] as number;
+    expect(timeout).toBeGreaterThan(0);
+    expect(timeout).toBeLessThanOrEqual(500);
+
+    vi.mocked(setMessageReaction).mockClear();
+    await handler(event({ ...purchase, update_id: 46 }), { getRemainingTimeInMillis: () => 900 });
+    expect(sendRichMessage).toHaveBeenCalled();
+    expect(closing()).toEqual([]);
   });
 });
 

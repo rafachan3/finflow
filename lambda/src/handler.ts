@@ -97,6 +97,7 @@ import {
   savedCardKeyboard,
   sendMessage,
   sendRichMessage,
+  REACTION_TIMEOUT_MS,
   setMessageReaction,
   TelegramError,
   topicThread,
@@ -170,11 +171,17 @@ const SEEN = "👀";
 const DONE = "👍";
 const FAILED = "😢";
 
-/** Best effort: a refused or slow reaction is logged and never holds up the reply. */
+/**
+ * Best effort: a refused or slow reaction is logged and never holds up the reply.
+ * It also gets only the Lambda's time left less 1 s, so a closing reaction after
+ * a late reply cannot run the Lambda past its timeout and make Telegram resend.
+ */
 async function react(botToken: string, message: TelegramMessage, emoji: string): Promise<void> {
   if (message.message_id === undefined) return;
+  const timeLeft = geminiDeadline.at + REPLY_MARGIN_MS - Date.now() - 1_000;
+  if (timeLeft <= 0) return;
   try {
-    await setMessageReaction(botToken, message.chat.id, message.message_id, emoji);
+    await setMessageReaction(botToken, message.chat.id, message.message_id, emoji, Math.min(REACTION_TIMEOUT_MS, timeLeft));
   } catch (err) {
     console.error("reaction error", err);
   }
