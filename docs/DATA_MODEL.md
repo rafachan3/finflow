@@ -590,6 +590,7 @@ create table transaction_corrections (
   status             text not null default 'pending'
                      check (status in ('pending', 'confirmed', 'discarded', 'superseded')),
   card_message_id    integer,                                   -- the correction card; null until sent
+  changes_message_id integer,                                   -- the "What's changing" table; null until sent
   created_at         timestamptz not null default now(),
   decided_at         timestamptz,                               -- when it left pending
   check ((status = 'pending') = (decided_at is null)),
