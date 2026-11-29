@@ -1120,11 +1120,11 @@ async function retitleChanges(
 ): Promise<void> {
   const messageId = decided.changesMessageId;
   if (messageId === null) return;
-  // Today at the tap, not at the offer: a date row can gain or lose its year across New Year.
-  const changes = correctionChanges(decided.saved, decided.extraction, todayToronto());
-  const html = stale ? `<h3>${esc(title)}</h3><p>${esc(CHANGED_SINCE)}</p>` : formatChanges(changes, title);
-  const plain = stale ? `${title}\n${CHANGED_SINCE}` : changesPreview(changes, title);
   try {
+    // Today at the tap, not at the offer: a date row can gain or lose its year across New Year.
+    const changes = stale ? [] : correctionChanges(decided.saved, decided.extraction, todayToronto());
+    const html = stale ? `<h3>${esc(title)}</h3><p>${esc(CHANGED_SINCE)}</p>` : formatChanges(changes, title);
+    const plain = stale ? `${title}\n${CHANGED_SINCE}` : changesPreview(changes, title);
     try {
       await editRichMessage(botToken, chatId, messageId, html);
     } catch (err) {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as cardModule from "../../src/card.js";
 import { GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL, GEMINI_MODEL } from "../../src/gemini.js";
 import type { Extraction } from "../../src/extraction.js";
 import { golden } from "../golden/golden.js";
@@ -805,6 +806,37 @@ describe("correcting a saved purchase by writing in its topic", () => {
     expect(fresh.text.split("\n")).toEqual(TABLE_HEAD);
     await chat.tap(again, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "14.50", notes: "changed elsewhere" }]);
+  });
+
+  it("Confirm on a stale correction whose table cannot be edited rich retitles it in plain text", async () => {
+    const savedCard = await savedLunch();
+    const fix = await offeredFix(savedCard);
+    const table = changesIn(savedCard.thread!);
+    await sql("update transactions set notes = 'changed elsewhere'");
+    chat.failNextEdits(1);
+
+    await chat.tap(fix, "Confirm");
+
+    expect(chat.current(table).text).toBe("Not applied\nThis purchase changed since.");
+    expect(chat.current(table).rich).toBeUndefined();
+  });
+
+  it("a What's changing retitle that throws after Confirm does not fail the tap or skip the saved card and topic", async () => {
+    const savedCard = await savedLunch();
+    const fix = await offeredFix(savedCard);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(cardModule, "correctionChanges").mockImplementationOnce(() => {
+      throw new Error("render broke");
+    });
+
+    await chat.tap(fix, "Confirm");
+
+    expect(error).toHaveBeenCalledWith("changes retitle error", expect.any(Error));
+    expect(chat.acks().at(-1)).toBe("Saved: Sandwich Shop · $14.50.");
+    expect(await ledger.corrections()).toMatchObject([{ status: "confirmed" }]);
+    expect(chat.current(savedCard).text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
+    expect(chat.topicName(savedCard.thread!)).toBe("✅ Sandwich Shop · $14.50");
+    vi.restoreAllMocks();
   });
 
   it("a reply after the purchase changed elsewhere while a correction card was open starts from the transaction as it is now", async () => {
