@@ -654,11 +654,14 @@ async function correctUnsaved(
 ): Promise<APIGatewayProxyResultV2> {
   const message = update.message!;
   const chatId = message.chat.id;
+  // A date written alone answers with no reaction, as Fix date's answer did, so a resend of one gets none either.
+  const date = message.text ? parseDateReply(message.text, todayToronto()) : null;
   // Update ids only grow, so this catches a resend after the write; one racing the first delivery fails the compare-and-set below.
   if ((owner.extraction.correction_update_id ?? -1) >= update.update_id) {
-    await react(config.botToken, message, DONE);
+    if (!date) await react(config.botToken, message, DONE);
     return ok("duplicate");
   }
+  if (date) return await fixDateByReply(update, config, owner, date, thread);
   await react(config.botToken, message, SEEN);
   const heard = await heardCorrection(message, config, HEARD_NOTHING);
   if (!heard) return ok("ok");
@@ -719,6 +722,51 @@ async function correctUnsaved(
     console.error("card send error", err);
   }
   await react(config.botToken, message, DONE);
+  return ok("ok");
+}
+
+/**
+ * A date written alone in an unsaved purchase's topic: set in code, no Gemini
+ * call and no reaction, the card edited in place. The mark that stops a
+ * resent correction applying twice rides in the extraction.
+ */
+async function fixDateByReply(
+  update: TelegramUpdate,
+  config: Awaited<ReturnType<typeof getConfig>>,
+  owner: ThreadOwner,
+  date: string,
+  thread: number,
+): Promise<APIGatewayProxyResultV2> {
+  const chatId = update.message!.chat.id;
+  const next: Extraction = { ...owner.extraction, date, date_source: "fix", correction_update_id: update.update_id };
+  const checks = validateExtraction(next, await loadTaxonomy());
+  if (!checks.ok) {
+    await sendMessage(config.botToken, chatId, formatPreview(next, checks), undefined, { thread });
+    return ok("ok");
+  }
+  if (!(await applyIngestionCorrection(owner.id, owner.extraction, next))) {
+    try {
+      const row = await getIngestion(owner.id);
+      // Equal, not >=: a newer correction that overtook this one has a larger id and must not read as this one.
+      if (row?.status === "pending" && row.extraction.correction_update_id === update.update_id) {
+        // A resend that raced this delivery already applied this very date.
+        return ok("duplicate");
+      }
+      const reply =
+        row?.status === "pending" ? CARD_CHANGED : row ? alreadyHandled(topicName(row.extraction), row.status) : alreadyHandled();
+      await sendMessage(config.botToken, chatId, reply, undefined, { thread });
+    } catch (err) {
+      // A Discard may have deleted the topic.
+      console.error("date reply error", err);
+    }
+    return ok("ok");
+  }
+  try {
+    await showCorrectedCard(config.botToken, chatId, owner, next, checks, thread);
+  } catch (err) {
+    // The date is saved: a "Couldn't apply" reply would make the owner send it again. /pending brings the card back.
+    console.error("card send error", err);
+  }
   return ok("ok");
 }
 

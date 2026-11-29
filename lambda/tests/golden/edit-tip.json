@@ -1,9 +1,9 @@
 {
-  "name": "a correction to the tip replaces the old tip: the amount paid and each line follow from the prices, taxes and new tip",
+  "name": "a correction to the tip replaces the old tip: the amount paid and each line follow from the prices, taxes and new tip, and a date in the same sentence moves the date",
   "input": {
     "kind": "edit",
     "base": "receipt-with-tip",
-    "correction": "the tip was 6.00, not 4.50"
+    "correction": "the tip was 6.00, not 4.50, and it was on Oct 23"
   },
   "expect": {
     "events": [
@@ -16,7 +16,8 @@
           "12.51"
         ],
         "merchant": true,
-        "date": true
+        "date": true,
+        "dateIs": "2026-10-23"
       }
     ]
   },
@@ -24,10 +25,11 @@
     "type": "expense",
     "amount": "34.74",
     "currency": "CAD",
-    "date": "2026-10-24",
+    "date": "2026-10-23",
     "description": "Riverside Diner",
     "merchant": "Riverside Diner",
     "venue": null,
+    "channel": null,
     "tags": [],
     "is_recurring": false,
     "income_source": null,
@@ -37,6 +39,8 @@
       "1.25",
       "2.49"
     ],
+    "discounts": [],
+    "fees": [],
     "tip": "6.00",
     "items": [
       {
@@ -47,6 +51,7 @@
         "subcategory": "Restaurants",
         "item_type": "Meals & Prepared Food",
         "tags": [],
+        "note": null,
         "bucket_why": "subcategory default hint",
         "bucket": "wants"
       },
@@ -58,6 +63,7 @@
         "subcategory": "Restaurants",
         "item_type": "Meals & Prepared Food",
         "tags": [],
+        "note": null,
         "bucket_why": "subcategory default hint",
         "bucket": "wants"
       }
@@ -66,5 +72,5 @@
     "funded_by": "self",
     "notes": null
   },
-  "request_sha256": "fa23fda23be934c817406fd10cf8e093d92167d38c61b93a54742c7ea1d18edf"
+  "request_sha256": "b21eabf25ed9080e6aa22e6b2efc75f1f5f9cbc0cac981967a37c7129061ae9c"
 }

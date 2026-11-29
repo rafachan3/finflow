@@ -4161,6 +4161,12 @@ replying to its card, used to start a new purchase. Now it corrects the open one
 - **A correction that changes nothing gets 👍 and no visible change.** Telegram's
   "message is not modified" is swallowed. Accepted for Stage 3; the saved
   path (later) says "Nothing to change" instead.
+- **A date written alone is read by `parseDateReply`, not by Gemini.** It is
+  cheaper and certain, and it is what Fix date did, so it keeps Fix date's
+  answer: no Gemini call, no reaction, and a resend of it does nothing. The
+  write keeps the resend mark like any other correction. A date inside a
+  sentence is the patch's, pinned by extending the `edit-tip` golden rather
+  than adding a case (the suite stays at 20).
 - **Ruled out:** routing by `reply_to_message` in general (the topic already
   names the purchase; Telegram points a plain topic message at the topic's
   creation notice), and a second Gemini request shape (the Edit patch already

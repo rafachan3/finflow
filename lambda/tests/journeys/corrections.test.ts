@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GEMINI_FALLBACK_MODEL, GEMINI_LITE_MODEL, GEMINI_MODEL } from "../../src/gemini.js";
 import type { Extraction } from "../../src/extraction.js";
 import { golden } from "../golden/golden.js";
-import { sql } from "../integration/db-helpers.js";
+import { sql, withClient } from "../integration/db-helpers.js";
 import {
   chat,
   gemini,
@@ -10,6 +10,7 @@ import {
   ledger,
   shownDate,
   takeTelegramRejections,
+  todayToronto,
   useJourneys,
   whileGeminiHangs,
   type Reply,
@@ -296,6 +297,95 @@ describe("correcting an unsaved card by writing in its topic", () => {
     const resent = chat.replies().filter((r) => r.rich && r.thread === card.thread).at(-1)!;
     expect(resent.messageId).not.toBe(card.messageId);
     expect(resent.text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
+  });
+
+  it("a date written alone in the purchase's topic sets its date with no Gemini call", async () => {
+    gemini.extract = golden("receipt-no-date").recorded;
+    await chat.photo();
+    const card = chat.last();
+    expect(labels(card)).not.toContain("Confirm");
+    const n = gemini.calls.length;
+
+    await chat.inTopic(card.thread!).text("2026-10-20");
+
+    expect(gemini.calls).toHaveLength(n);
+    expect(chat.current(card).text.split("\n")[1]).toContain(` · ${shownDate("2026-10-20")} · `);
+    expect(labels(chat.current(card))).toContain("Confirm");
+    const [row] = await sql<{ status: string; date_source: string }>(
+      "select status, extraction->>'date_source' as date_source from ingestions",
+    );
+    expect(row).toEqual({ status: "pending", date_source: "fix" });
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual([]);
+
+    // A resend of the date message neither reacts nor edits the card again.
+    const edits = chat.calls("editMessageText").length;
+    await chat.retry();
+    expect(gemini.calls).toHaveLength(n);
+    expect(chat.calls("editMessageText")).toHaveLength(edits);
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual([]);
+
+    const lunch = await lunchCard();
+    const calls = gemini.calls.length;
+    const [y, m, d] = todayToronto().split("-").map(Number);
+    const yesterday = new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+    await chat.inTopic(lunch.thread!).text("yesterday");
+    expect(chat.current(lunch).text.split("\n")[1]).toContain(` · ${shownDate(yesterday)} · `);
+    expect(gemini.calls).toHaveLength(calls);
+  });
+
+  it("a date inside a correction sentence goes through the patch", async () => {
+    gemini.extract = golden("receipt-with-tip").recorded;
+    await chat.photo();
+    const card = chat.last();
+    gemini.patch = golden("edit-tip").recorded;
+
+    await chat.inTopic(card.thread!).text("the tip was 6.00, not 4.50, and it was on Oct 23");
+
+    expect(gemini.calls.filter((c) => c.kind === "patch")).toHaveLength(1);
+    const current = chat.current(card).text.split("\n");
+    expect(current[0]).toBe("Riverside Diner · $34.74");
+    expect(current[1]).toContain(` · ${shownDate("2026-10-23")} · `);
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍"]);
+  });
+
+  it("a date overtaken by another correction is not applied and asks to be sent again", async () => {
+    gemini.extract = golden("receipt-no-date").recorded;
+    await chat.photo();
+    const card = chat.last();
+    const before = chat.current(card).text;
+
+    await withClient(async (db) => {
+      // Holding the row lock stops the date's write; the other correction lands first.
+      await db.query("begin");
+      await db.query("select id from ingestions for update");
+      const date = chat.inTopic(card.thread!).text("2026-10-20");
+      while ((await sql("select 1 from pg_stat_activity where wait_event_type = 'Lock'")).length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      await db.query("update ingestions set extraction = jsonb_set(extraction, '{correction_update_id}', '999999')");
+      await db.query("commit");
+      await date;
+    });
+
+    expect(chat.current(card).text).toBe(before);
+    expect((await extractions())[0].date).toBe("");
+    expect(lastIn(card.thread!).text).toBe("That card changed while I was reading your message. Send the change again.");
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual([]);
+  });
+
+  it("a date that fails its checks leaves the card as it was", async () => {
+    const card = await lunchCard();
+    // Reachable only by taxonomy drift: the bot never stores a pending row whose other checks fail.
+    const broken = { ...(golden("edit-amount").recorded as object), amount: "99.00" };
+    await sql("update ingestions set extraction = $1::jsonb", [JSON.stringify(broken)]);
+
+    await chat.inTopic(card.thread!).text("2026-10-20");
+
+    expect(chat.current(card).text).toBe(card.text);
+    expect(chat.last().text).toContain("✗");
+    expect(chat.last().buttons).toEqual([]);
+    expect((await extractions())[0].date).toBe("2026-10-25");
+    expect(chat.reactions(chat.lastOwnMessage())).toEqual([]);
   });
 
   it("a topic holding two purchases takes no correction by reply", async () => {
