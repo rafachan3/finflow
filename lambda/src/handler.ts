@@ -444,12 +444,19 @@ async function handleAwaitingEdit(
   }
 }
 
-/** A voice note sent while a card waits for a correction: its transcript is the correction, applied as typed text is. */
-async function handleAwaitingVoiceEdit(
-  message: NonNullable<TelegramUpdate["message"]>,
+/**
+ * The correction a message carries: a text as typed, or a voice note's
+ * transcript, its caption first. Null when a voice note gave nothing usable;
+ * the reply saying so (`empty` for a silent one) went out with `replyMarkup`,
+ * followed by 😢.
+ */
+async function heardCorrection(
+  message: TelegramMessage,
   config: Awaited<ReturnType<typeof getConfig>>,
-  awaiting: Awaiting,
-): Promise<APIGatewayProxyResultV2> {
+  empty: string,
+  replyMarkup?: object,
+): Promise<{ text: string; model?: string } | null> {
+  if (!message.voice) return { text: message.text?.trim() ?? "" };
   const thread = topicThread(message);
   let text: string;
   let model: string;
@@ -464,16 +471,16 @@ async function handleAwaitingVoiceEdit(
     text = [message.caption?.trim(), heard.transcript].filter(Boolean).join("\n");
     model = heard.model;
     if (heard.tookMs > REASK_BUDGET_MS) {
-      // Too little of the Lambda's 60 s is left for the patch: keep waiting.
+      // Too little of the Lambda's 60 s is left for the patch.
       await sendMessage(
         config.botToken,
         message.chat.id,
         "That voice note took too long to read. Try again, or type the correction.",
-        waitingKeyboard(awaiting.id),
+        replyMarkup,
         { thread },
       );
       await react(config.botToken, message, FAILED);
-      return ok("ok");
+      return null;
     }
   } catch (err) {
     console.error("voice correction transcribe error", err);
@@ -481,34 +488,44 @@ async function handleAwaitingVoiceEdit(
       config.botToken,
       message.chat.id,
       failureReply(err, "Couldn't read that voice note. Try again."),
-      waitingKeyboard(awaiting.id),
+      replyMarkup,
       { thread },
     );
     await react(config.botToken, message, FAILED);
-    return ok("ok");
+    return null;
   }
   if (!text) {
-    await sendMessage(config.botToken, message.chat.id, WAITING_EDIT, waitingKeyboard(awaiting.id), { thread });
+    await sendMessage(config.botToken, message.chat.id, empty, replyMarkup, { thread });
     await react(config.botToken, message, FAILED);
-    return ok("ok");
+    return null;
   }
-  return await handleAwaitingEdit(text, message, config, awaiting, model, thread);
+  return { text, model };
 }
 
+/** A voice note sent while a card waits for a correction: its transcript is the correction, applied as typed text is. */
+async function handleAwaitingVoiceEdit(
+  message: NonNullable<TelegramUpdate["message"]>,
+  config: Awaited<ReturnType<typeof getConfig>>,
+  awaiting: Awaiting,
+): Promise<APIGatewayProxyResultV2> {
+  const heard = await heardCorrection(message, config, WAITING_EDIT, waitingKeyboard(awaiting.id));
+  if (!heard) return ok("ok");
+  return await handleAwaitingEdit(heard.text, message, config, awaiting, heard.model, topicThread(message));
+}
+
+type CardOpts = { position?: { index: number; count: number }; thread?: number };
+
 /**
- * A saved row's card: the rich card (the plain preview if Telegram refuses
- * it), any implausible-date or likely-duplicate warning, any merchant hint,
- * and the buttons its checks allow. Sent in `thread` when given; the row
- * records the card's message id.
+ * A saved row's card as it would go out: the rich HTML, the plain preview to
+ * fall back to, and the buttons its checks allow. Any implausible-date or
+ * likely-duplicate warning and any merchant hint are read here, each fail-open.
  */
-async function sendCard(
-  botToken: string,
-  chatId: number,
+async function cardParts(
   ingestionId: string,
   extraction: Extraction,
   checks: CheckResult,
-  opts: { position?: { index: number; count: number }; thread?: number } = {},
-): Promise<void> {
+  opts: CardOpts = {},
+): Promise<{ html: string; plain: string; keyboard: ReturnType<typeof reviewKeyboard> }> {
   const { confirm } = previewOffer(extraction, checks);
   let duplicates: string[] = [];
   try {
@@ -543,27 +560,41 @@ async function sendCard(
   }
   // A warning or hint only adds a line; Confirm still follows the checks alone.
   const shown = { ...checks, warnings: [...checks.warnings, ...dates, ...duplicates] };
-  const keyboard = reviewKeyboard(ingestionId, { confirm, series: series ?? undefined });
+  return {
+    html: formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined),
+    plain: formatPreview(extraction, shown, opts.position, hint, series ?? undefined),
+    keyboard: reviewKeyboard(ingestionId, { confirm, series: series ?? undefined }),
+  };
+}
+
+/** A Telegram refusal (4xx): unlike no answer or a 5xx, nothing was delivered. */
+function refused(err: unknown): boolean {
+  return err instanceof TelegramError && err.status !== undefined && err.status >= 400 && err.status < 500;
+}
+
+/**
+ * A saved row's card: the rich card (the plain preview if Telegram refuses
+ * it), any implausible-date or likely-duplicate warning, any merchant hint,
+ * and the buttons its checks allow. Sent in `thread` when given; the row
+ * records the card's message id.
+ */
+async function sendCard(
+  botToken: string,
+  chatId: number,
+  ingestionId: string,
+  extraction: Extraction,
+  checks: CheckResult,
+  opts: CardOpts = {},
+): Promise<void> {
+  const { html, plain, keyboard } = await cardParts(ingestionId, extraction, checks, opts);
   let messageId: number | undefined;
   try {
-    messageId = await sendRichMessage(
-      botToken,
-      chatId,
-      formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined),
-      keyboard,
-      { thread: opts.thread },
-    );
+    messageId = await sendRichMessage(botToken, chatId, html, keyboard, { thread: opts.thread });
   } catch (err) {
     // Only a 4xx refusal falls back: no answer or a 5xx may still have delivered it, and a resend would show two cards.
-    if (!(err instanceof TelegramError && err.status !== undefined && err.status >= 400 && err.status < 500)) throw err;
+    if (!refused(err)) throw err;
     console.error("rich card refused", err);
-    messageId = await sendMessage(
-      botToken,
-      chatId,
-      formatPreview(extraction, shown, opts.position, hint, series ?? undefined),
-      keyboard,
-      { thread: opts.thread },
-    );
+    messageId = await sendMessage(botToken, chatId, plain, keyboard, { thread: opts.thread });
   }
   if (messageId === undefined) return;
   try {
