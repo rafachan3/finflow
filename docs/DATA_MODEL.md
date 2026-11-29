@@ -54,6 +54,8 @@ erDiagram
   recurring_series ||--o{ recurring_pauses : "paused for"
   recurring_series ||--o{ recurring_skips : "skipped once"
   transactions ||--o{ duplicate_acknowledgements : "not a duplicate of"
+  transactions ||--o{ transaction_corrections : "corrected by"
+  ingestions ||--o{ transaction_corrections : "saved from"
 
   transactions {
     uuid id PK
@@ -570,6 +572,33 @@ create table duplicate_acknowledgements (
   primary key (first_id, second_id),
   check (first_id < second_id)
 );
+
+-- Corrections to a saved purchase, made by replying in its topic (migration
+-- 0028). A row is a proposal until Confirm; the original ingestion is left
+-- as it was.
+create table transaction_corrections (
+  id                 uuid primary key default gen_random_uuid(),
+  transaction_id     uuid not null references transactions(id) on delete cascade,
+  ingestion_id       uuid not null references ingestions(id),   -- the purchase's own ingestion: its topic and original message
+  telegram_update_id bigint not null unique,                    -- the correction message; a resend is a no-op
+  raw_payload        jsonb not null,                            -- the full Telegram update of the correction
+  correction         text not null check (btrim(correction) <> ''),  -- what was applied: the typed text, or caption + transcript
+  base               jsonb not null,                            -- the extraction the patch started from
+  extraction         jsonb not null,                            -- the corrected purchase (Extraction)
+  before             jsonb not null,                            -- snapshot of the saved transaction when the card was made
+  after              jsonb,                                     -- snapshot right after Confirm; null until then
+  status             text not null default 'pending'
+                     check (status in ('pending', 'confirmed', 'discarded', 'superseded')),
+  card_message_id    integer,                                   -- the correction card; null until sent
+  created_at         timestamptz not null default now(),
+  decided_at         timestamptz,                               -- when it left pending
+  check ((status = 'pending') = (decided_at is null)),
+  check ((status = 'confirmed') = (after is not null))
+);
+
+-- One open correction card per saved purchase: a further reply supersedes it.
+create unique index transaction_corrections_one_pending
+  on transaction_corrections (transaction_id) where status = 'pending';
 ```
 
 ## Roles and schemas
@@ -776,4 +805,8 @@ bump when SSM rules change.
 - A not-a-duplicate acknowledgement names two different transactions, the
   smaller id first, once per pair (check constraint, primary key), and goes
   when either transaction is deleted (cascade).
+- A transaction changes after it is saved only because a human pressed
+  Confirm on a `transaction_corrections` row for it, and that Confirm writes
+  only that transaction, with the same id. At most one correction per
+  transaction is pending (partial unique index).
 - Migrations are never edited after merge; correct forward with a new one.
