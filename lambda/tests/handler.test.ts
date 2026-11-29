@@ -50,6 +50,7 @@ vi.mock("../src/telegram.js", async (importActual) => ({
   sendRichMessage: vi.fn(),
   editMessageReplyMarkup: vi.fn(),
   editMessageText: vi.fn(),
+  editRichMessage: vi.fn(),
   setMessageReaction: vi.fn(),
   downloadTelegramFile: vi.fn(),
   largestPhotoFileId: vi.fn(() => "file-big"),
@@ -254,7 +255,7 @@ describe("handler", () => {
     const text = String(vi.mocked(sendRichMessage).mock.calls[0][2]);
     expect(text).toContain('! Possible duplicate: CAD 12.50 on 2026-08-16, "lunch" (saved)');
     expect(text).toContain("✓ categories");
-    expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true });
+    expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true, inTopic: false });
   });
 
   it("sends a saved card without the series when matching fails", async () => {
@@ -267,7 +268,7 @@ describe("handler", () => {
     const text = String(vi.mocked(sendRichMessage).mock.calls[0][2]);
     expect(text).toContain("not recurring");
     expect(text).toContain("✓ categories");
-    expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true, series: undefined });
+    expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true, series: undefined, inTopic: false });
     error.mockRestore();
   });
 
@@ -298,7 +299,7 @@ describe("handler", () => {
     const text = String(vi.mocked(sendRichMessage).mock.calls[0][2]);
     expect(text).toContain("! date 2022-09-26 is more than a year ago: check it");
     expect(text).toContain("✓ categories");
-    expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true });
+    expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true, inTopic: false });
     error.mockRestore();
   });
 
@@ -310,7 +311,7 @@ describe("handler", () => {
     expect(findFrequentMerchant).toHaveBeenCalledWith("ing-1", 3);
     const text = String(vi.mocked(sendRichMessage).mock.calls[0][2]);
     expect(text).toContain("💡 You've bought from Maple Kiosk 4 times. Send /addmerchant Maple Kiosk to track it.");
-    expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true });
+    expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true, inTopic: false });
   });
 
   it("sends a saved card without the hint when the merchant check fails", async () => {
@@ -686,7 +687,7 @@ describe("handler", () => {
     ]);
     expect(reviewKeyboard).toHaveBeenCalledWith(
       "11111111-1111-1111-1111-111111111111",
-      { confirm: true },
+      { confirm: true, inTopic: false },
     );
     expect(extractFromText).not.toHaveBeenCalled();
   });
@@ -712,7 +713,7 @@ describe("handler", () => {
     expect(insertPendingIngestions).toHaveBeenCalled();
     expect(reviewKeyboard).toHaveBeenCalledWith(
       "11111111-1111-1111-1111-111111111111",
-      { confirm: false },
+      { confirm: false, inTopic: false },
     );
     expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
@@ -981,7 +982,7 @@ describe("handler", () => {
     });
     expect(reviewKeyboard).toHaveBeenCalledWith(
       "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
-      { confirm: true, series: undefined },
+      { confirm: true, series: undefined, inTopic: false },
     );
     expect(sendRichMessage).toHaveBeenCalledWith(
       "t",

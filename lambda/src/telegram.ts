@@ -175,6 +175,25 @@ export async function editMessageText(
   });
 }
 
+/**
+ * Replaces a card's body with a rich message. An edit without `reply_markup`
+ * drops the keyboard, so the caller always passes it.
+ */
+export async function editRichMessage(
+  botToken: string,
+  chatId: number,
+  messageId: number,
+  html: string,
+  replyMarkup: object,
+): Promise<void> {
+  await postEdit(botToken, "editMessageText", {
+    chat_id: chatId,
+    message_id: messageId,
+    rich_message: { html },
+    reply_markup: replyMarkup,
+  });
+}
+
 /** Deletes a sent message; Telegram refuses one older than 48 hours. */
 export async function deleteMessage(botToken: string, chatId: number, messageId: number): Promise<void> {
   await postTelegram(botToken, "deleteMessage", { chat_id: chatId, message_id: messageId });
@@ -314,11 +333,12 @@ function seriesLabel(name: string, linking: boolean): string {
 /**
  * A card's buttons. With a proposed series, Confirm links to it
  * (`cr:<card>:<series>`) and a last row toggles it (`rt:<card>:<series>`);
- * otherwise Confirm is `c:<card>`.
+ * otherwise Confirm is `c:<card>`. In its purchase's own topic (`inTopic`) a
+ * card has no Edit or Fix date row: the owner writes the change there.
  */
 export function reviewKeyboard(
   ingestionId: string,
-  options: { confirm?: boolean; edit?: boolean; series?: { id: number; name: string } } = {},
+  options: { confirm?: boolean; edit?: boolean; series?: { id: number; name: string }; inTopic?: boolean } = {},
 ): { inline_keyboard: Button[][] } {
   const confirm = options.confirm ?? true;
   const edit = options.edit ?? true;
@@ -329,12 +349,15 @@ export function reviewKeyboard(
     first.push({ text: "Confirm", callback_data: data, style: "success" });
   }
   first.push({ text: "Discard", callback_data: `d:${ingestionId}`, style: "danger" });
-  const second: Button[] = [];
-  if (edit) {
-    second.push({ text: "Edit", callback_data: `e:${ingestionId}` });
+  const rows = [first];
+  if (!options.inTopic) {
+    const second: Button[] = [];
+    if (edit) {
+      second.push({ text: "Edit", callback_data: `e:${ingestionId}` });
+    }
+    second.push({ text: "Fix date", callback_data: `f:${ingestionId}` });
+    rows.push(second);
   }
-  second.push({ text: "Fix date", callback_data: `f:${ingestionId}` });
-  const rows = [first, second];
   if (series) {
     rows.push([{ text: seriesLabel(series.name, true), callback_data: `rt:${ingestionId}:${series.id}` }]);
   }
@@ -362,6 +385,18 @@ export function toggleCardSeries<B extends { text: string; callback_data?: strin
       return b;
     }),
   );
+}
+
+/** A correction card's buttons: `sc:` applies the correction to the saved purchase, `sd:` drops it. */
+export function correctionKeyboard(correctionId: string): { inline_keyboard: Button[][] } {
+  return {
+    inline_keyboard: [
+      [
+        { text: "Confirm", callback_data: `sc:${correctionId}`, style: "success" },
+        { text: "Discard", callback_data: `sd:${correctionId}`, style: "danger" },
+      ],
+    ],
+  };
 }
 
 /** A confirmed card's keyboard. Disabled with no callback_data, so it is shown greyed and a tap sends nothing. */

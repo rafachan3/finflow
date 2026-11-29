@@ -412,6 +412,25 @@ describe("waiting for a date or a correction", () => {
   });
 });
 
+describe("applyIngestionCorrection", () => {
+  it("replaces a pending row's extraction only when it still holds the base", async () => {
+    const base = expense();
+    const [a] = await save(320, base);
+    const description = async () =>
+      (await sql<{ d: string }>("select extraction->>'description' as d from ingestions where id = $1", [a]))[0].d;
+
+    await expect(db.applyIngestionCorrection(a, base, expense({ description: "fixed" }))).resolves.toBe(true);
+    expect(await description()).toBe("fixed");
+
+    await expect(db.applyIngestionCorrection(a, base, expense({ description: "again" }))).resolves.toBe(false);
+    expect(await description()).toBe("fixed");
+
+    const [b] = await save(321, base);
+    await db.confirmIngestion(b);
+    await expect(db.applyIngestionCorrection(b, base, expense({ description: "late" }))).resolves.toBe(false);
+  });
+});
+
 describe("listPendingIngestions", () => {
   async function saveFrom(chatId: number, updateId: number, ...events: Extraction[]) {
     const rawPayload = { update_id: updateId, message: { chat: { id: chatId } } };
@@ -1256,5 +1275,359 @@ describe("confirmIngestion with the card's series", () => {
     const second = await db.confirmIngestion(id, { id: internet, link: true });
     expect([first, second]).toMatchObject([{ status: "confirmed" }, "already_handled"]);
     expect(await saved()).toEqual([{ series: internet, flagged: true, excludedFrom: [] }]);
+  });
+});
+
+describe("corrections", () => {
+  type Saved = { ingestionId: string; transactionId: string };
+
+  async function savedPurchase(updateId: number, extraction: Extraction): Promise<Saved> {
+    const [ingestionId] = await save(updateId, extraction);
+    const confirmed = await db.confirmIngestion(ingestionId);
+    if (confirmed === "already_handled") throw new Error("not confirmed");
+    return { ingestionId, transactionId: confirmed.transactionId };
+  }
+
+  /** The purchase as last saved, or its open correction. */
+  async function current(p: Saved): Promise<Extraction> {
+    const found = await db.findSavedPurchase(p.ingestionId);
+    if (!found) throw new Error("no saved purchase");
+    return found.pending?.extraction ?? found.saved;
+  }
+
+  async function offer(p: Saved, updateId: number, change: (e: Extraction) => Extraction, base?: Extraction) {
+    const from = base ?? (await current(p));
+    return db.offerCorrection({
+      ...p,
+      telegramUpdateId: updateId,
+      rawPayload: { update_id: updateId, message: { text: "a correction" } },
+      correction: "a correction",
+      base: from,
+      extraction: change(from),
+    });
+  }
+
+  async function offered(p: Saved, updateId: number, change: (e: Extraction) => Extraction): Promise<string> {
+    const result = await offer(p, updateId, change);
+    if (typeof result === "string") throw new Error(`not offered: ${result}`);
+    return result.id;
+  }
+
+  async function confirmed(p: Saved, updateId: number, change: (e: Extraction) => Extraction) {
+    const result = await db.confirmCorrection(await offered(p, updateId, change));
+    if (result === "stale" || "handled" in result) throw new Error(`not confirmed: ${JSON.stringify(result)}`);
+    return result;
+  }
+
+  /** Every row of a transaction, xmin included, so even a rewrite to the same values shows. */
+  async function snapshot(transactionId: string): Promise<string> {
+    const [row] = await sql<{ s: string }>(
+      `select jsonb_build_object(
+         'transaction', to_jsonb(t), 'xmin', t.xmin::text,
+         'items', (select jsonb_agg(to_jsonb(i) || jsonb_build_object('xmin', i.xmin::text) order by i.id)
+                   from transaction_items i where i.transaction_id = t.id),
+         'lineTags', (select jsonb_agg(to_jsonb(x) || jsonb_build_object('xmin', x.xmin::text)
+                                       order by x.transaction_item_id, x.tag_id)
+                      from transaction_item_tags x join transaction_items i on i.id = x.transaction_item_id
+                      where i.transaction_id = t.id),
+         'tags', (select jsonb_agg(to_jsonb(g) || jsonb_build_object('xmin', g.xmin::text) order by g.tag_id)
+                  from transaction_tags g where g.transaction_id = t.id))::text s
+       from transactions t where t.id = $1`,
+      [transactionId],
+    );
+    return row.s;
+  }
+
+  async function lineIds(transactionId: string): Promise<string[]> {
+    const rows = await sql<{ id: string }>(
+      "select id::text from transaction_items where transaction_id = $1 order by id",
+      [transactionId],
+    );
+    return rows.map((r) => r.id);
+  }
+
+  async function corrections(): Promise<{ status: string; card: number | null }[]> {
+    return sql("select status, card_message_id as card from transaction_corrections order by created_at");
+  }
+
+  const oneLine = expense({
+    merchant: null,
+    items: [{ ...expense().items[0], amount: "12.50" }],
+  });
+
+  it("a confirmed correction updates the saved transaction in place and keeps its id, link and merchant", async () => {
+    const first = await savedPurchase(800, oneLine);
+    const second = await savedPurchase(801, expense());
+    const [{ id: seriesId }] = await sql<{ id: number }>(
+      `INSERT INTO recurring_series (name, kind, cadence, subcategory_id)
+       VALUES ('Lunch run', 'expense', 'monthly', (SELECT id FROM subcategories WHERE name = 'Groceries'))
+       RETURNING id`,
+    );
+    const [{ id: deli }] = await sql<{ id: number }>("INSERT INTO merchants (name) VALUES ('Deli Corner') RETURNING id");
+    await sql("UPDATE transactions SET recurring_series_id = $2, merchant_id = $3 WHERE id = $1", [
+      first.transactionId, seriesId, deli,
+    ]);
+    const otherBefore = await snapshot(second.transactionId);
+
+    const result = await confirmed(first, 900, (e) => ({
+      ...e,
+      amount: "14.00",
+      items: [{ ...e.items[0], amount: "14.00" }],
+    }));
+    expect(result).toMatchObject({
+      ingestionId: first.ingestionId,
+      transactionId: first.transactionId,
+      seriesName: "Lunch run",
+      saved: { amount: "12.50" },
+      extraction: { amount: "14.00" },
+    });
+
+    const rows = await sql(
+      `select t.id::text, t.amount::text, t.recurring_series_id as series, t.is_recurring, t.merchant_id,
+              (select sum(amount)::text from transaction_items i where i.transaction_id = t.id) as lines
+       from transactions t order by t.created_at`,
+    );
+    expect(rows[0]).toEqual({
+      id: first.transactionId,
+      amount: "14.00",
+      series: seriesId,
+      is_recurring: true,
+      merchant_id: deli,
+      lines: "14.00",
+    });
+    expect(rows).toHaveLength(2);
+    expect(await snapshot(second.transactionId)).toBe(otherBefore);
+    const found = await db.findSavedPurchase(first.ingestionId);
+    expect(found).toMatchObject({ saved: { amount: "14.00" }, pending: null, seriesName: "Lunch run" });
+  });
+
+  it("a correction replaces the lines and tags only when they changed", async () => {
+    const p = await savedPurchase(810, expense());
+    const tagRows = () =>
+      sql("select tag_id, xmin::text from transaction_tags where transaction_id = $1 order by tag_id", [p.transactionId]);
+    const lines = await lineIds(p.transactionId);
+    const tags = await tagRows();
+
+    await confirmed(p, 911, (e) => ({ ...e, date: "2026-10-21" }));
+    expect(await lineIds(p.transactionId)).toEqual(lines);
+    expect(await tagRows()).toEqual(tags);
+    const [{ occurred }] = await sql<{ occurred: string }>("select occurred_on::text as occurred from transactions");
+    expect(occurred).toBe("2026-10-21");
+
+    await confirmed(p, 912, (e) => ({
+      ...e,
+      items: [e.items[0], { ...e.items[1], subcategory: "Restaurants", item_type: null }],
+    }));
+    const relined = await lineIds(p.transactionId);
+    expect(relined).toHaveLength(2);
+    expect(relined.some((id) => lines.includes(id))).toBe(false);
+    expect(await tagRows()).toEqual(tags);
+    const subs = await sql<{ name: string }>(
+      `select s.name from transaction_items i join subcategories s on s.id = i.subcategory_id
+       where i.transaction_id = $1 order by i.amount`,
+      [p.transactionId],
+    );
+    expect(subs.map((s) => s.name)).toEqual(["Groceries", "Restaurants"]);
+
+    await confirmed(p, 913, (e) => ({ ...e, tags: ["Social", "Travel"] }));
+    expect(await lineIds(p.transactionId)).toEqual(relined);
+    const names = await sql<{ name: string }>(
+      `select g.name from transaction_tags t join tags g on g.id = t.tag_id where t.transaction_id = $1 order by g.name`,
+      [p.transactionId],
+    );
+    expect(names.map((n) => n.name)).toEqual(["Social", "Travel"]);
+  });
+
+  it("a correction is offered once per update, and a second one supersedes the open one", async () => {
+    const p = await savedPurchase(820, oneLine);
+    const change = (e: Extraction) => ({ ...e, notes: "for the office" });
+    const firstExtraction = change(await current(p));
+    const first = await offer(p, 920, change);
+    expect(first).toEqual({ id: expect.any(String), cardMessageId: null });
+    expect(await offer(p, 920, change)).toBe("duplicate");
+    await db.setCorrectionCardMessage((first as { id: string }).id, 555);
+
+    const second = await offer(p, 921, (e) => ({ ...e, notes: "for the team" }), firstExtraction);
+    expect(second).toEqual({ id: expect.any(String), cardMessageId: 555 });
+    expect(await corrections()).toEqual([
+      { status: "superseded", card: 555 },
+      { status: "pending", card: 555 },
+    ]);
+    expect(await db.findSavedPurchase(p.ingestionId)).toMatchObject({
+      pending: { id: (second as { id: string }).id, extraction: { notes: "for the team" }, cardMessageId: 555 },
+      saved: { notes: "stocking up" },
+    });
+  });
+
+  it("a correction built on a stale base is not offered", async () => {
+    const p = await savedPurchase(830, oneLine);
+    await offered(p, 930, (e) => ({ ...e, notes: "for the office" }));
+    // Neither the open correction nor the saved purchase.
+    expect(await offer(p, 931, (e) => e, oneLine)).toBe("changed");
+    expect(await offer(p, 932, (e) => e, expense({ amount: "99.00" }))).toBe("changed");
+    expect(await corrections()).toEqual([{ status: "pending", card: null }]);
+  });
+
+  it("an open correction made before its transaction changed elsewhere is no base for the next one", async () => {
+    const p = await savedPurchase(835, oneLine);
+    const open = await current(p);
+    await offered(p, 935, (e) => ({ ...e, notes: "for the office" }));
+    await sql("UPDATE transactions SET notes = 'changed elsewhere' WHERE id = $1", [p.transactionId]);
+
+    expect((await db.findSavedPurchase(p.ingestionId))?.pending).toBeNull();
+    expect(await offer(p, 936, (e) => e, { ...open, notes: "for the office" })).toBe("changed");
+    const next = await offer(p, 937, (e) => ({ ...e, amount: "14.00", items: [{ ...e.items[0], amount: "14.00" }] }));
+    expect(next).toEqual({ id: expect.any(String), cardMessageId: null });
+    expect(await corrections()).toEqual([
+      { status: "superseded", card: null },
+      { status: "pending", card: null },
+    ]);
+    const confirmed = await db.confirmCorrection((next as { id: string }).id);
+    expect(confirmed).not.toBe("stale");
+    const [row] = await sql<{ amount: string; notes: string }>("select amount::text, notes from transactions");
+    expect(row).toEqual({ amount: "14.00", notes: "changed elsewhere" });
+  });
+
+  it("Confirm refuses a correction whose transaction changed since it was offered", async () => {
+    const p = await savedPurchase(840, oneLine);
+    const id = await offered(p, 940, (e) => ({ ...e, amount: "14.00", items: [{ ...e.items[0], amount: "14.00" }] }));
+    await sql("UPDATE transactions SET notes = 'x' WHERE id = $1", [p.transactionId]);
+    expect(await db.confirmCorrection(id)).toBe("stale");
+    expect(await corrections()).toEqual([{ status: "pending", card: null }]);
+    const [{ amount }] = await sql<{ amount: string }>("select amount::text from transactions");
+    expect(amount).toBe("12.50");
+  });
+
+  it("Confirm refuses a correction that changes the kind, and saves nothing", async () => {
+    const p = await savedPurchase(850, oneLine);
+    const before = await snapshot(p.transactionId);
+    const id = await offered(p, 950, () => income());
+    await expect(db.confirmCorrection(id)).rejects.toThrow("correction changes the kind");
+    expect(await snapshot(p.transactionId)).toBe(before);
+    expect(await corrections()).toEqual([{ status: "pending", card: null }]);
+  });
+
+  it("Confirm refuses a correction that fails the checks, and saves nothing", async () => {
+    const p = await savedPurchase(855, oneLine);
+    const before = await snapshot(p.transactionId);
+    // The lines no longer sum to the header.
+    const id = await offered(p, 955, (e) => ({ ...e, amount: "14.00" }));
+    await expect(db.confirmCorrection(id)).rejects.toThrow("correction failed checks");
+    expect(await snapshot(p.transactionId)).toBe(before);
+  });
+
+  it("Discard leaves the transaction untouched", async () => {
+    const p = await savedPurchase(860, oneLine);
+    const before = await snapshot(p.transactionId);
+    const id = await offered(p, 960, (e) => ({ ...e, notes: "for the office" }));
+    expect(await db.discardCorrection(id)).toMatchObject({
+      transactionId: p.transactionId,
+      saved: { notes: "stocking up" },
+      extraction: { notes: "for the office" },
+    });
+    expect(await snapshot(p.transactionId)).toBe(before);
+    expect(await corrections()).toEqual([{ status: "discarded", card: null }]);
+    expect(await db.discardCorrection(id)).toEqual({ handled: "discarded" });
+    expect(await db.confirmCorrection(id)).toEqual({ handled: "discarded" });
+    expect(await snapshot(p.transactionId)).toBe(before);
+  });
+
+  it("the correction keeps its message, the saved values before and the values after", async () => {
+    const p = await savedPurchase(870, oneLine);
+    await confirmed(p, 970, (e) => ({ ...e, amount: "14.00", items: [{ ...e.items[0], amount: "14.00" }] }));
+    const [row] = await sql(
+      `select raw_payload #>> '{message,text}' as message, correction, base->>'amount' as base,
+              extraction->>'amount' as extraction, before #>> '{transaction,amount}' as before,
+              after #>> '{transaction,amount}' as after, status, decided_at is not null as decided
+       from transaction_corrections`,
+    );
+    expect(row).toEqual({
+      message: "a correction",
+      correction: "a correction",
+      base: "12.50",
+      extraction: "14.00",
+      before: "12.50",
+      after: "14.00",
+      status: "confirmed",
+      decided: true,
+    });
+  });
+
+  it("a correction starts from the saved rows, so a value changed by SQL after saving stays", async () => {
+    const p = await savedPurchase(890, expense());
+    await sql("UPDATE transaction_items SET bucket = 'needs' WHERE transaction_id = $1 AND description = 'cookies'", [
+      p.transactionId,
+    ]);
+    const found = await db.findSavedPurchase(p.ingestionId);
+    expect(found?.saved.items.map((i) => [i.description, i.bucket])).toEqual([["milk", "needs"], ["cookies", "needs"]]);
+
+    await confirmed(p, 990, (e) => ({
+      ...e,
+      items: [{ ...e.items[0], subcategory: "Restaurants", item_type: null }, e.items[1]],
+    }));
+    const lines = await sql(
+      `select i.description, s.name as subcategory, i.bucket::text from transaction_items i
+       join subcategories s on s.id = i.subcategory_id where i.transaction_id = $1 order by i.description`,
+      [p.transactionId],
+    );
+    expect(lines).toEqual([
+      { description: "cookies", subcategory: "Groceries", bucket: "needs" },
+      { description: "milk", subcategory: "Restaurants", bucket: "needs" },
+    ]);
+  });
+
+  it("an offer whose ingestion did not save that transaction is refused, with or without an open correction", async () => {
+    const first = await savedPurchase(891, oneLine);
+    const second = await savedPurchase(892, expense());
+    const crossed = { ingestionId: first.ingestionId, transactionId: second.transactionId };
+    const base = await current(first);
+    await expect(offer(crossed, 991, (e) => e, base)).rejects.toThrow("did not save transaction");
+    await offered(second, 992, (e) => ({ ...e, notes: "for the office" }));
+    await expect(offer(crossed, 993, (e) => e, await current(second))).rejects.toThrow("did not save transaction");
+    expect(await corrections()).toEqual([{ status: "pending", card: null }]);
+  });
+
+  it("an offer and a Confirm racing on one purchase never deadlock, and one of them wins whole", async () => {
+    const p = await savedPurchase(893, oneLine);
+    const fixed = (e: Extraction) => ({ ...e, amount: "14.00", items: [{ ...e.items[0], amount: "14.00" }] });
+    const id = await offered(p, 994, fixed);
+    const base = await current(p);
+    // Two module instances = two pools = two real connections racing.
+    vi.resetModules();
+    const a = await import("../../src/db.js");
+    vi.resetModules();
+    const b = await import("../../src/db.js");
+    try {
+      const [decision, next] = await Promise.all([
+        a.confirmCorrection(id),
+        b.offerCorrection({
+          ...p, telegramUpdateId: 995, rawPayload: { update_id: 995 }, correction: "a note",
+          base, extraction: { ...base, notes: "for the office" },
+        }),
+      ]);
+      const [{ amount }] = await sql<{ amount: string }>("select amount::text from transactions");
+      const statuses = (await corrections()).map((c) => c.status);
+      if (typeof decision === "object" && "handled" in decision) {
+        // The offer went first: it superseded the card, so Confirm wrote nothing.
+        expect(decision).toEqual({ handled: "superseded" });
+        expect(next).toMatchObject({ id: expect.any(String) });
+        expect(statuses).toEqual(["superseded", "pending"]);
+        expect(amount).toBe("12.50");
+      } else {
+        // Confirm went first: its card is now the saved purchase, so the offer builds on it.
+        expect(decision).toMatchObject({ extraction: { amount: "14.00" } });
+        expect(next).toMatchObject({ id: expect.any(String) });
+        expect(statuses).toEqual(["confirmed", "pending"]);
+        expect(amount).toBe("14.00");
+      }
+    } finally {
+      await a.closePool();
+      await b.closePool();
+    }
+  });
+
+  it("finds no saved purchase for a card that is not confirmed", async () => {
+    const [id] = await save(880, oneLine);
+    expect(await db.findSavedPurchase(id)).toBeNull();
   });
 });

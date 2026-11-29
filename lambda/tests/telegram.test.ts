@@ -3,8 +3,10 @@ import { COMMANDS, commandMenu } from "../src/commands.js";
 import {
   applyTopicSettings,
   botUsername,
+  correctionKeyboard,
   createForumTopic,
   deleteForumTopic,
+  editRichMessage,
   editForumTopic,
   registerCommandMenu,
   retireTopic,
@@ -50,6 +52,32 @@ describe("reviewKeyboard", () => {
           { text: "Edit", callback_data: `e:${id}` },
           { text: "Fix date", callback_data: `f:${id}` },
         ],
+      ],
+    });
+  });
+
+  it("the correction card has a green Confirm and a red Discard", () => {
+    expect(correctionKeyboard(id)).toEqual({
+      inline_keyboard: [
+        [
+          { text: "Confirm", callback_data: `sc:${id}`, style: "success" },
+          { text: "Discard", callback_data: `sd:${id}`, style: "danger" },
+        ],
+      ],
+    });
+    // Telegram's callback_data limit is 64 bytes.
+    expect(Buffer.byteLength(`sc:${id}`)).toBe(39);
+  });
+
+  it("a card in its own topic has only a green Confirm and a red Discard", () => {
+    const confirm = { text: "Confirm", callback_data: `c:${id}`, style: "success" };
+    const discard = { text: "Discard", callback_data: `d:${id}`, style: "danger" };
+    expect(reviewKeyboard(id, { inTopic: true })).toEqual({ inline_keyboard: [[confirm, discard]] });
+    expect(reviewKeyboard(id, { inTopic: true, confirm: false })).toEqual({ inline_keyboard: [[discard]] });
+    expect(reviewKeyboard(id, { inTopic: true, series: { id: 7, name: "Internet bill" } })).toEqual({
+      inline_keyboard: [
+        [{ ...confirm, callback_data: `cr:${id}:7` }, discard],
+        [{ text: "↻ Internet bill ✓", callback_data: `rt:${id}:7` }],
       ],
     });
   });
@@ -181,6 +209,19 @@ describe("topics", () => {
       chat_id: 5,
       rich_message: { html: "<p>hi</p>" },
       message_thread_id: 42,
+      reply_markup: { inline_keyboard: [] },
+    });
+  });
+
+  it("edits a card in place as a rich message, keyboard included", async () => {
+    const fetchMock = answer({});
+    vi.stubGlobal("fetch", fetchMock);
+    await editRichMessage("T", 5, 9, "<p>hi</p>", { inline_keyboard: [] });
+    expect(sent(fetchMock).url).toBe("https://api.telegram.org/botT/editMessageText");
+    expect(sent(fetchMock).body).toEqual({
+      chat_id: 5,
+      message_id: 9,
+      rich_message: { html: "<p>hi</p>" },
       reply_markup: { inline_keyboard: [] },
     });
   });

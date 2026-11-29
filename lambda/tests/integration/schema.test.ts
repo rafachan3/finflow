@@ -196,6 +196,38 @@ describe("migrations", () => {
     const [{ n }] = await sql<{ n: number }>("select count(*)::int n from duplicate_acknowledgements");
     expect(n).toBe(0);
   });
+
+  it("keep one pending correction per transaction and one correction per update, and drop corrections with their transaction", async () => {
+    const [{ id: tx }] = await sql<{ id: string }>(
+      `insert into transactions (occurred_on, type, amount, description, funding_source_id)
+       values ('2026-10-20', 'expense', 10, 'Sandwich Shop', ${SELF}) returning id::text`,
+    );
+    const [{ id: ing }] = await sql<{ id: string }>(
+      `insert into ingestions (source, telegram_update_id, raw_payload, status, transaction_id)
+       values ('text', 9001, '{}', 'confirmed', $1) returning id::text`,
+      [tx],
+    );
+    const correction = (update: number, status: string, after: string, decided: string) =>
+      `insert into transaction_corrections
+         (transaction_id, ingestion_id, telegram_update_id, raw_payload, correction, base, extraction, before, after, status, decided_at)
+       values ('${tx}', '${ing}', ${update}, '{}', 'it was 12', '{}', '{}', '{}', ${after}, '${status}', ${decided})`;
+    await sql(correction(9002, "pending", "null", "null"));
+    // A second open card for the same purchase.
+    expect(await errorCode(correction(9003, "pending", "null", "null"))).toBe("23505");
+    // A resent update.
+    expect(await errorCode(correction(9002, "discarded", "null", "now()"))).toBe("23505");
+    // Confirmed needs an after; pending has not been decided.
+    expect(await errorCode(correction(9004, "confirmed", "null", "now()"))).toBe("23514");
+    expect(await errorCode(correction(9005, "pending", "null", "now()"))).toBe("23514");
+    // A decided one does not block a new pending one.
+    await sql(correction(9006, "confirmed", "'{}'", "now()"));
+
+    // An ingestion blocks deleting its transaction, so let go of the link first.
+    await sql("update ingestions set transaction_id = null where id = $1", [ing]);
+    await sql("delete from transactions where id = $1", [tx]);
+    const [{ n }] = await sql<{ n: number }>("select count(*)::int n from transaction_corrections");
+    expect(n).toBe(0);
+  });
 });
 
 describe("constraints", () => {

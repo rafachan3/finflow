@@ -4113,3 +4113,143 @@ answered "already handled". Found in the Stage 2 review; it predates Stage 2.
   connection cannot reach the new catch; the 500 path of 2026-11-27 is unchanged.
 - **Ruled out:** a resend of the card as plain text (a send with no answer may
   have arrived, as for the rich card on 2026-11-28).
+
+---
+
+## 2026-11-29: A message in an unsaved purchase's topic corrects it in place
+
+Stage 3 of the topics redesign. Writing in a purchase's topic, with or without
+replying to its card, used to start a new purchase. Now it corrects the open one.
+
+- **Text and voice are corrections, a photo is a new purchase** (CoS call,
+  2026-11-25). A photo in a purchase's topic still opens a new topic.
+- **The wait and commands come first:** a command, a `/recurring` prompt
+  answer, or an open date/correction wait in this topic takes the message
+  as before. Only then does an unsaved (`pending`) owner of the topic take it.
+- **Compare-and-set on `extraction`:** the patched extraction is written only
+  while the row is `pending` and still holds the extraction the patch read
+  (jsonb equality). A Confirm, Discard or other correction that landed while
+  Gemini worked wins; the late one gets "Already handled" (best effort, since
+  a Discard may have deleted the topic) and 😢. A loser whose row is still
+  `pending` re-reads it: if the row carries this very update's mark, a
+  resend that raced it already applied it (👍, no reply); otherwise another
+  correction overtook it, and it gets "That card changed while I was reading
+  your message. Send the change again." and 😢.
+- **`correction_update_id` lives in the extraction JSON, not a column,** so
+  this lands with no migration. It works because Telegram update ids only
+  grow, and a resend after the write is the only replay; a resend racing the
+  first delivery fails the compare-and-set. A resend of the purchase's own
+  message, which arrives in its topic, is told apart by comparing with the
+  row's `telegram_update_id` and goes down today's duplicate path. The Edit
+  button's patch carries the mark over (Fix date keeps it by spreading the
+  stored extraction), so a later edit does not reopen a resend.
+- **A topic holding two purchases** (one card's own topic was refused) takes
+  only an explicit reply to its first card, and refuses everything else with
+  a reply naming the other card's Edit button rather than guess. That refusal
+  gets no reaction: nothing went to Gemini.
+- **Corrections rewrite a card's body,** which supersedes 2026-11-28's "taps
+  edit only the keyboard" for corrections only; taps still edit only the
+  keyboard. The edit passes the keyboard, so the buttons stay.
+- **Fallbacks as in Stage 2:** a refused (4xx) edit sends the card anew and
+  retires the old one's buttons; no answer or a 5xx clears `card_message_id`
+  so `/pending` sends it again, and nothing is resent at once (the edit may
+  have landed). The correction is saved either way, so the turn ends 👍.
+  A card whose edit got no answer may still show the old values; its
+  Confirm saves the corrected ones.
+- **Reactions follow Stage 2's contract** (owner answer 1, 2026-11-29): 👀
+  before Gemini, 👍 once the card is corrected, 😢 after a failure reply.
+- **A correction that changes nothing gets 👍 and no visible change.** Telegram's
+  "message is not modified" is swallowed. Accepted for Stage 3; the saved
+  path (later) says "Nothing to change" instead.
+- **A date written alone is read by `parseDateReply`, not by Gemini.** It is
+  cheaper and certain, and it is what Fix date did, so it keeps Fix date's
+  answer: no Gemini call, no reaction, and a resend of it does nothing. The
+  write keeps the resend mark like any other correction. A date inside a
+  sentence is the patch's, pinned by extending the `edit-tip` golden rather
+  than adding a case (the suite stays at 20).
+- **Ruled out:** routing by `reply_to_message` in general (the topic already
+  names the purchase; Telegram points a plain topic message at the topic's
+  creation notice), and a second Gemini request shape (the Edit patch already
+  does this).
+
+## 2026-11-29: A card in its purchase's topic has only Confirm and Discard (owner ruling)
+
+- **Every change is written in the topic, the date included.** A text or voice
+  note corrects the card in place (the patch), and a date alone sets the date
+  in code. So a card in its own topic loses Edit and Fix date: its buttons are
+  Confirm and Discard.
+- **The card's last line says so:** `✏️ Write here to change anything`, or
+  `✏️ Write the date here to fix it` on a card with no date, which shows only
+  Discard until the date is written. It is the last block, after the `✗` lines.
+- **A card outside its own topic keeps the full keyboard:** the main view, a
+  card from before topics, a card sharing another purchase's topic, and a card
+  whose topic lookup failed (it fails safe).
+- **The old callbacks are kept.** `e:`, `f:` and `k:` are unchanged, so the
+  Edit and Fix date buttons on cards already in the chat keep working, and an
+  answer to either wait still comes before the correction branch.
+- **No date picker.** Telegram has no native calendar, and a grid of buttons
+  costs more taps than typing the date (owner ruling).
+- **The series toggle row (`↻ <series> ✓`) stays on a topic card** that
+  proposes a series (interpretation). It belongs to Confirm (link or not), not
+  to correcting. If the ruling means two buttons and nothing else, drop the
+  row; Confirm then always links the proposed series.
+- **Ruled out:** an Edit button that opens the reply box (`ForceReply`). It is
+  not needed once writing in the topic is the way.
+
+## 2026-11-29: Corrections to a saved purchase are proposals in `transaction_corrections`, applied in place on Confirm
+
+- **Where a correction lives.** Three options were weighed:
+  1. A correction kind on `ingestions`. Rejected: every ingestion query
+     (the status machine, the wait, `/pending`, the topic tidy-up, staging)
+     assumes one purchase per row, and each would need a filter; missing one
+     breaks a guard.
+  2. A trigger-kept history table plus `transactions.updated_at`. Rejected:
+     it audits after the write, but gives no card before Confirm.
+  3. **A separate `transaction_corrections` table (chosen).** The original
+     ingestion stays as it was, each correction message is one row, and its
+     own callbacks (`sc:` / `sd:`) never reach the ingestion paths.
+- **One pending correction per purchase.** Another reply while a card is
+  open is patched from that card, supersedes it and edits its message in
+  place.
+- **The staleness check is a snapshot.** Each correction keeps the saved
+  transaction as it was when its card was made; Confirm refuses it if the
+  transaction differs now. That also stops a correction overwriting an edit
+  made outside Telegram (SQL, a backfill). A stale correction is closed
+  (discarded), so the next reply is patched from the transaction as it is
+  now rather than from the stale card, which would propose undoing that edit.
+- **Only the changed groups are written:** the header fields that differ,
+  the lines only when they differ, the tags only when they differ. So a
+  merchant linked by the mention review and the recurring link survive.
+- **A kind change is refused by reply:** "Can't turn an expense into income
+  by reply. Send it as a new message in the main view instead; … stays as
+  saved." Changing the kind in place would orphan the series and the type's
+  own fields.
+- **Splits are not detected** (owner answer, 2026-11-29). The patch can only
+  return one purchase; the card shows the result, and Discard keeps the
+  saved one.
+- **Beyond the spec's list, a correction may also change the description**
+  (it counts as the purchase note), **the income source and the accounts**
+  (the income and transfer analogue of the merchant). A linked series keeps
+  its link even if its key no longer fits (ruling: the link is kept);
+  `/recurring` can unlink it.
+- **No dbt or `updated_at` change.** Marts are views, so the next dbt run
+  shows the corrected values.
+- **The original card is redrawn in place** with the corrected purchase and
+  ✅ Saved, and the topic renamed, best effort: a failure there is logged
+  and never reported as a failed correction.
+- **A correction that no longer passes its checks at Confirm** (taxonomy
+  drift) is refused and closed, so a tap never loops; other errors leave it
+  pending for another tap.
+
+- **An open card made before a change elsewhere is no base** (final review,
+  2026-11-29). Another reply builds on the open card only while the
+  transaction still matches that card's snapshot; otherwise it starts from
+  the transaction as it is now and still supersedes the card, taking over
+  its message. Building on it would have reverted the change on Confirm.
+  Ruled out: refusing the reply (an extra step for the owner) and
+  discarding the stale card first (a second card message in the topic).
+- **`/addmerchant` links a purchase by its merchant as saved** (final
+  review, 2026-11-29): the latest confirmed correction's merchant, else the
+  extraction's. The name a re-read of its media found counts only while the
+  saved merchant is still the one first read, so a merchant corrected away
+  is never linked back without a card.

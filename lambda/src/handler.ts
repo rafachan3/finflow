@@ -17,15 +17,20 @@ import {
 import { getConfig } from "./config.js";
 import {
   addMerchant,
+  applyIngestionCorrection,
   applyIngestionDate,
   applyIngestionEdit,
+  confirmCorrection,
   confirmIngestion,
+  discardCorrection,
   deleteMerchant,
   discardIngestion,
   findAwaitingIngestion,
   findDuplicates,
   findFrequentMerchant,
   findIngestionByThread,
+  findSavedPurchase,
+  offerCorrection,
   oldestTransactionDate,
   insertPendingIngestions,
   findMentions,
@@ -38,11 +43,15 @@ import {
   setIngestionAwaitingDate,
   setIngestionAwaitingEdit,
   setIngestionCardMessage,
+  setCorrectionCardMessage,
   setIngestionTopic,
   getIngestion,
   findSharingIngestion,
   registerUtilityTopic,
   takeStaleUtilityTopics,
+  topicHasGuest,
+  type SavedPurchase,
+  type ThreadOwner,
 } from "./db.js";
 import {
   alreadyHandled,
@@ -77,7 +86,7 @@ import {
   type Keyboard,
   type MentionTap,
 } from "./mentions.js";
-import { formatCard } from "./card.js";
+import { correctionChanges, correctionPreview, formatCard, formatCorrectionCard, WRITE_DATE, WRITE_HERE } from "./card.js";
 import { cardSeries, type CardSeries } from "./recurring-card.js";
 import { handleDigestTap, parseDigestTap } from "./recurring-digest.js";
 import { handleRecurringTap, answerPrompt, parseRecurringTap, savedKeyboard, sendRecurringList } from "./recurring-menu.js";
@@ -85,11 +94,13 @@ import { putReceipt } from "./s3.js";
 import {
   answerCallbackQuery,
   botUsername,
+  correctionKeyboard,
   createForumTopic,
   downloadTelegramFile,
   editForumTopic,
   editMessageReplyMarkup,
   editMessageText,
+  editRichMessage,
   esc,
   largestPhotoFileId,
   retireTopic,
@@ -119,7 +130,7 @@ type TelegramMessage = {
   document?: unknown;
   /** Unix seconds. */
   date?: number;
-  reply_to_message?: { text?: string; date?: number; from?: { is_bot?: boolean } };
+  reply_to_message?: { message_id?: number; text?: string; date?: number; from?: { is_bot?: boolean } };
   /** The topic the message is in; none in the main view or before topics. */
   message_thread_id?: number;
   is_topic_message?: boolean;
@@ -163,6 +174,31 @@ const BUSY_WAITING =
 
 const NOTHING_PENDING = "No pending cards.";
 
+const TOPIC_HAS_TWO =
+  "This topic holds two purchases, so I can't tell which one to change. Reply to its first card to change that one; the other card has its own Edit button.";
+const CARD_CHANGED = "That card changed while I was reading your message. Send the change again.";
+const HEARD_NOTHING = "I couldn't hear a correction in that voice note. Try again, or type it.";
+
+const KIND_A: Record<string, string> = { expense: "an expense", income: "income", transfer: "a transfer" };
+function kindRefused(was: string, now: string, name: string): string {
+  return `Can't turn ${KIND_A[was]} into ${KIND_A[now]} by reply. Send it as a new message in the main view instead; ${name} stays as saved.`;
+}
+function nothingToChange(name: string): string {
+  return `Nothing to change: ${name} stays as saved.`;
+}
+const CHANGED_WHILE_READING = "That purchase changed while I read this. Send the correction again.";
+const CORRECTION_STALE = "This purchase changed since that card was made. Reply again with the correction.";
+const CORRECTION_SAVE_FAILED = "Couldn't save this correction — tap Confirm again, or Discard.";
+const CORRECTION_REFUSED =
+  "Couldn't save this correction: it no longer passes its checks. Reply again with the correction.";
+const CORRECTION_HANDLED = {
+  confirmed: "Already handled: that correction was saved.",
+  discarded: "Already handled: that correction was discarded.",
+  superseded: "Already handled: a newer correction replaced that one.",
+};
+/** A correction card's Confirm (`sc:`) or Discard (`sd:`). */
+const CORRECTION_RE = /^s([cd]):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+
 const GEMINI_OVERLOADED =
   "Gemini is overloaded right now. Send it again in a minute.";
 
@@ -192,6 +228,18 @@ function failureReply(err: unknown, fallback: string): string {
   return err instanceof Error && /^Gemini (HTTP 50[034]\b|timed out$)/.test(err.message)
     ? GEMINI_OVERLOADED
     : fallback;
+}
+
+/**
+ * A reply in a purchase's topic, best effort: the topic may be deleted, and a
+ * failed reply must never become a 500 that Telegram resends.
+ */
+async function replyInTopic(botToken: string, chatId: number, text: string, thread: number): Promise<void> {
+  try {
+    await sendMessage(botToken, chatId, text, undefined, { thread });
+  } catch (err) {
+    console.error("correction reply error", err);
+  }
 }
 
 const SAVE_FAILED = "Couldn't save this one — tap Confirm again, or Edit/Discard.";
@@ -393,15 +441,19 @@ async function handleAwaitingEdit(
   try {
     const today = todayToronto();
     const taxonomy = await loadTaxonomy();
-    const extraction = await patchExtraction({
-      from,
-      apiKey: config.geminiApiKey,
-      current: awaiting.extraction,
-      correction: text,
-      taxonomy,
-      bucketRules: config.bucketRules,
-      today,
-    });
+    const extraction: Extraction = {
+      ...(await patchExtraction({
+        from,
+        apiKey: config.geminiApiKey,
+        current: awaiting.extraction,
+        correction: text,
+        taxonomy,
+        bucketRules: config.bucketRules,
+        today,
+      })),
+      // The patch rebuilds the object; without this a late resend of a correction by reply would apply again.
+      correction_update_id: awaiting.extraction.correction_update_id,
+    };
     const checks = validateExtraction(extraction, taxonomy);
     if (!previewOffer(extraction, checks).persist) {
       await sendMessage(
@@ -444,13 +496,28 @@ async function handleAwaitingEdit(
   }
 }
 
-/** A voice note sent while a card waits for a correction: its transcript is the correction, applied as typed text is. */
-async function handleAwaitingVoiceEdit(
-  message: NonNullable<TelegramUpdate["message"]>,
+/**
+ * The correction a message carries: a text as typed, or a voice note's
+ * transcript, its caption first. Null when a voice note gave nothing usable;
+ * the reply saying so (`empty` for a silent one) went out with `replyMarkup`,
+ * followed by 😢.
+ */
+async function heardCorrection(
+  message: TelegramMessage,
   config: Awaited<ReturnType<typeof getConfig>>,
-  awaiting: Awaiting,
-): Promise<APIGatewayProxyResultV2> {
+  empty: string,
+  replyMarkup?: object,
+): Promise<{ text: string; model?: string } | null> {
+  if (!message.voice) return { text: message.text?.trim() ?? "" };
   const thread = topicThread(message);
+  // Best effort: a failed reply must never become a 500 that Telegram resends.
+  const say = async (text: string) => {
+    try {
+      await sendMessage(config.botToken, message.chat.id, text, replyMarkup, { thread });
+    } catch (err) {
+      console.error("correction reply error", err);
+    }
+  };
   let text: string;
   let model: string;
   try {
@@ -464,52 +531,60 @@ async function handleAwaitingVoiceEdit(
     text = [message.caption?.trim(), heard.transcript].filter(Boolean).join("\n");
     model = heard.model;
     if (heard.tookMs > REASK_BUDGET_MS) {
-      // Too little of the Lambda's 60 s is left for the patch: keep waiting.
-      await sendMessage(
-        config.botToken,
-        message.chat.id,
-        "That voice note took too long to read. Try again, or type the correction.",
-        waitingKeyboard(awaiting.id),
-        { thread },
-      );
+      // Too little of the Lambda's 60 s is left for the patch.
+      await say("That voice note took too long to read. Try again, or type the correction.");
       await react(config.botToken, message, FAILED);
-      return ok("ok");
+      return null;
     }
   } catch (err) {
     console.error("voice correction transcribe error", err);
-    await sendMessage(
-      config.botToken,
-      message.chat.id,
-      failureReply(err, "Couldn't read that voice note. Try again."),
-      waitingKeyboard(awaiting.id),
-      { thread },
-    );
+    await say(failureReply(err, "Couldn't read that voice note. Try again."));
     await react(config.botToken, message, FAILED);
-    return ok("ok");
+    return null;
   }
   if (!text) {
-    await sendMessage(config.botToken, message.chat.id, WAITING_EDIT, waitingKeyboard(awaiting.id), { thread });
+    await say(empty);
     await react(config.botToken, message, FAILED);
-    return ok("ok");
+    return null;
   }
-  return await handleAwaitingEdit(text, message, config, awaiting, model, thread);
+  return { text, model };
 }
 
+/** A voice note sent while a card waits for a correction: its transcript is the correction, applied as typed text is. */
+async function handleAwaitingVoiceEdit(
+  message: NonNullable<TelegramUpdate["message"]>,
+  config: Awaited<ReturnType<typeof getConfig>>,
+  awaiting: Awaiting,
+): Promise<APIGatewayProxyResultV2> {
+  const heard = await heardCorrection(message, config, WAITING_EDIT, waitingKeyboard(awaiting.id));
+  if (!heard) return ok("ok");
+  return await handleAwaitingEdit(heard.text, message, config, awaiting, heard.model, topicThread(message));
+}
+
+type CardOpts = { position?: { index: number; count: number }; thread?: number };
+
 /**
- * A saved row's card: the rich card (the plain preview if Telegram refuses
- * it), any implausible-date or likely-duplicate warning, any merchant hint,
- * and the buttons its checks allow. Sent in `thread` when given; the row
- * records the card's message id.
+ * A saved row's card as it would go out: the rich HTML, the plain preview to
+ * fall back to, and the buttons its checks allow. Any implausible-date or
+ * likely-duplicate warning and any merchant hint are read here, each fail-open.
  */
-async function sendCard(
-  botToken: string,
-  chatId: number,
+async function cardParts(
   ingestionId: string,
   extraction: Extraction,
   checks: CheckResult,
-  opts: { position?: { index: number; count: number }; thread?: number } = {},
-): Promise<void> {
+  opts: CardOpts = {},
+): Promise<{ html: string; plain: string; keyboard: ReturnType<typeof reviewKeyboard> }> {
   const { confirm } = previewOffer(extraction, checks);
+  // Only a card in its purchase's own topic says to write there; a lookup error keeps the full keyboard.
+  let inTopic = false;
+  if (opts.thread !== undefined) {
+    try {
+      inTopic = (await getIngestion(ingestionId))?.threadId === opts.thread;
+    } catch (err) {
+      console.error("card topic lookup error", err);
+    }
+  }
+  const write = inTopic ? (confirm ? WRITE_HERE : WRITE_DATE) : undefined;
   let duplicates: string[] = [];
   try {
     duplicates = duplicateWarnings(await findDuplicates(ingestionId));
@@ -543,27 +618,41 @@ async function sendCard(
   }
   // A warning or hint only adds a line; Confirm still follows the checks alone.
   const shown = { ...checks, warnings: [...checks.warnings, ...dates, ...duplicates] };
-  const keyboard = reviewKeyboard(ingestionId, { confirm, series: series ?? undefined });
+  return {
+    html: formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined, write),
+    plain: formatPreview(extraction, shown, opts.position, hint, series ?? undefined, write),
+    keyboard: reviewKeyboard(ingestionId, { confirm, series: series ?? undefined, inTopic }),
+  };
+}
+
+/** A Telegram refusal (4xx): unlike no answer or a 5xx, nothing was delivered. */
+function refused(err: unknown): boolean {
+  return err instanceof TelegramError && err.status !== undefined && err.status >= 400 && err.status < 500;
+}
+
+/**
+ * A saved row's card: the rich card (the plain preview if Telegram refuses
+ * it), any implausible-date or likely-duplicate warning, any merchant hint,
+ * and the buttons its checks allow. Sent in `thread` when given; the row
+ * records the card's message id.
+ */
+async function sendCard(
+  botToken: string,
+  chatId: number,
+  ingestionId: string,
+  extraction: Extraction,
+  checks: CheckResult,
+  opts: CardOpts = {},
+): Promise<void> {
+  const { html, plain, keyboard } = await cardParts(ingestionId, extraction, checks, opts);
   let messageId: number | undefined;
   try {
-    messageId = await sendRichMessage(
-      botToken,
-      chatId,
-      formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined),
-      keyboard,
-      { thread: opts.thread },
-    );
+    messageId = await sendRichMessage(botToken, chatId, html, keyboard, { thread: opts.thread });
   } catch (err) {
     // Only a 4xx refusal falls back: no answer or a 5xx may still have delivered it, and a resend would show two cards.
-    if (!(err instanceof TelegramError && err.status !== undefined && err.status >= 400 && err.status < 500)) throw err;
+    if (!refused(err)) throw err;
     console.error("rich card refused", err);
-    messageId = await sendMessage(
-      botToken,
-      chatId,
-      formatPreview(extraction, shown, opts.position, hint, series ?? undefined),
-      keyboard,
-      { thread: opts.thread },
-    );
+    messageId = await sendMessage(botToken, chatId, plain, keyboard, { thread: opts.thread });
   }
   if (messageId === undefined) return;
   try {
@@ -572,6 +661,384 @@ async function sendCard(
     // The card is out; without its id only a later topic lookup misses it.
     console.error("card id store error", err);
   }
+}
+
+/**
+ * The unsaved or saved purchase a text or voice note in its own topic corrects; null
+ * when the message is not one (a photo is a new purchase), and "two" when a
+ * guest card shares the topic and the message is not a reply to the owner's
+ * card. A resend of the update that brought the purchase in is not a correction.
+ */
+async function correctionTarget(
+  message: TelegramMessage,
+  updateId: number,
+): Promise<ThreadOwner | "two" | null> {
+  // No DB call before these checks: most messages are not in a purchase's topic.
+  const thread = topicThread(message);
+  if (thread === undefined || message.photo?.length) return null;
+  if (!message.text?.trim() && !message.voice) return null;
+  const owner = await findIngestionByThread(message.chat.id, thread);
+  if (!owner || (owner.status !== "pending" && owner.status !== "confirmed")) return null;
+  if (updateId <= owner.telegramUpdateId) return null;
+  if (await topicHasGuest(message.chat.id, thread)) {
+    return message.reply_to_message?.message_id === owner.cardMessageId ? owner : "two";
+  }
+  return owner;
+}
+
+/**
+ * A correction to an unsaved purchase, written in its topic: the Edit patch,
+ * applied only if the row still holds what the patch was based on, then the
+ * card edited in place.
+ */
+async function correctUnsaved(
+  update: TelegramUpdate,
+  config: Awaited<ReturnType<typeof getConfig>>,
+  owner: ThreadOwner,
+  thread: number,
+): Promise<APIGatewayProxyResultV2> {
+  const message = update.message!;
+  const chatId = message.chat.id;
+  // A date written alone answers with no reaction, as Fix date's answer did, so a resend of one gets none either.
+  const date = message.text ? parseDateReply(message.text, todayToronto()) : null;
+  // Update ids only grow, so this catches a resend after the write; one racing the first delivery fails the compare-and-set below.
+  if ((owner.extraction.correction_update_id ?? -1) >= update.update_id) {
+    if (!date) await react(config.botToken, message, DONE);
+    return ok("duplicate");
+  }
+  if (date) return await fixDateByReply(update, config, owner, date, thread);
+  await react(config.botToken, message, SEEN);
+  const heard = await heardCorrection(message, config, HEARD_NOTHING);
+  if (!heard) return ok("ok");
+
+  let next: Extraction;
+  let checks: CheckResult;
+  try {
+    const taxonomy = await loadTaxonomy();
+    next = {
+      ...(await patchExtraction({
+        from: heard.model,
+        apiKey: config.geminiApiKey,
+        current: owner.extraction,
+        correction: heard.text,
+        taxonomy,
+        bucketRules: config.bucketRules,
+        today: todayToronto(),
+      })),
+      correction_update_id: update.update_id,
+    };
+    checks = validateExtraction(next, taxonomy);
+    if (!previewOffer(next, checks).persist) {
+      // The card above keeps its buttons; this preview only shows what was wrong.
+      await replyInTopic(config.botToken, chatId, formatPreview(next, checks), thread);
+      await react(config.botToken, message, FAILED);
+      return ok("ok");
+    }
+    if (!(await applyIngestionCorrection(owner.id, owner.extraction, next))) {
+      const row = await getIngestion(owner.id);
+      // Equal, not >=: a newer correction that overtook this one has a larger id and must not read as this one.
+      if (row?.status === "pending" && row.extraction.correction_update_id === update.update_id) {
+        // A resend that raced this delivery already applied this very correction.
+        await react(config.botToken, message, DONE);
+        return ok("duplicate");
+      }
+      if (row?.status === "confirmed") {
+        // Confirm landed first: the correction is offered for the saved purchase, with no second Gemini call.
+        const saved = await findSavedPurchase(owner.id);
+        if (saved && !saved.pending) {
+          return await offerSavedCorrection({ update, config, saved, next, correction: heard.text, thread });
+        }
+      }
+      const reply =
+        row?.status === "pending" ? CARD_CHANGED : row ? alreadyHandled(topicName(row.extraction), row.status) : alreadyHandled();
+      try {
+        await sendMessage(config.botToken, chatId, reply, undefined, { thread });
+      } catch (err) {
+        // A Discard may have deleted the topic.
+        console.error("correction reply error", err);
+      }
+      await react(config.botToken, message, FAILED);
+      return ok("ok");
+    }
+  } catch (err) {
+    console.error("correction error", err);
+    await replyInTopic(config.botToken, chatId, failureReply(err, "Couldn't apply that. Try again."), thread);
+    await react(config.botToken, message, FAILED);
+    return ok("ok");
+  }
+
+  try {
+    await showCorrectedCard(config.botToken, chatId, owner, next, checks, thread);
+  } catch (err) {
+    // The correction is saved: a "Couldn't apply" reply would make the owner send it again. /pending brings the card back.
+    console.error("card send error", err);
+  }
+  await react(config.botToken, message, DONE);
+  return ok("ok");
+}
+
+/**
+ * A date written alone in an unsaved purchase's topic: set in code, no Gemini
+ * call and no reaction, the card edited in place. The mark that stops a
+ * resent correction applying twice rides in the extraction.
+ */
+async function fixDateByReply(
+  update: TelegramUpdate,
+  config: Awaited<ReturnType<typeof getConfig>>,
+  owner: ThreadOwner,
+  date: string,
+  thread: number,
+): Promise<APIGatewayProxyResultV2> {
+  const chatId = update.message!.chat.id;
+  const next: Extraction = { ...owner.extraction, date, date_source: "fix", correction_update_id: update.update_id };
+  let checks: CheckResult;
+  try {
+    checks = validateExtraction(next, await loadTaxonomy());
+  } catch (err) {
+    console.error("correction error", err);
+    await replyInTopic(config.botToken, chatId, failureReply(err, "Couldn't apply that. Try again."), thread);
+    return ok("ok");
+  }
+  if (!checks.ok) {
+    await replyInTopic(config.botToken, chatId, formatPreview(next, checks), thread);
+    return ok("ok");
+  }
+  if (!(await applyIngestionCorrection(owner.id, owner.extraction, next))) {
+    try {
+      const row = await getIngestion(owner.id);
+      // Equal, not >=: a newer correction that overtook this one has a larger id and must not read as this one.
+      if (row?.status === "pending" && row.extraction.correction_update_id === update.update_id) {
+        // A resend that raced this delivery already applied this very date.
+        return ok("duplicate");
+      }
+      const reply =
+        row?.status === "pending" ? CARD_CHANGED : row ? alreadyHandled(topicName(row.extraction), row.status) : alreadyHandled();
+      await sendMessage(config.botToken, chatId, reply, undefined, { thread });
+    } catch (err) {
+      // A Discard may have deleted the topic.
+      console.error("date reply error", err);
+    }
+    return ok("ok");
+  }
+  try {
+    await showCorrectedCard(config.botToken, chatId, owner, next, checks, thread);
+  } catch (err) {
+    // The date is saved: a "Couldn't apply" reply would make the owner send it again. /pending brings the card back.
+    console.error("card send error", err);
+  }
+  return ok("ok");
+}
+
+/**
+ * The corrected card, edited in place over the old one with its buttons. A
+ * refused edit sends it anew and retires the old card; no answer clears the
+ * row's card so /pending sends it again. The topic follows the new name.
+ */
+async function showCorrectedCard(
+  botToken: string,
+  chatId: number,
+  owner: ThreadOwner,
+  extraction: Extraction,
+  checks: CheckResult,
+  thread: number,
+): Promise<void> {
+  try {
+    if (owner.cardMessageId === null) {
+      await sendCard(botToken, chatId, owner.id, extraction, checks, { thread });
+      return;
+    }
+    // Read after the write, so the duplicate check sees the new amount.
+    const parts = await cardParts(owner.id, extraction, checks, { thread });
+    try {
+      await editRichMessage(botToken, chatId, owner.cardMessageId, parts.html, parts.keyboard);
+    } catch (err) {
+      if (!refused(err)) {
+        // It may have landed: a second card would show twice. /pending sends it again.
+        await setIngestionCardMessage(owner.id, null);
+        throw err;
+      }
+      console.error("card edit refused", err);
+      await sendCard(botToken, chatId, owner.id, extraction, checks, { thread });
+      await retireCard(botToken, chatId, owner.cardMessageId);
+    }
+  } finally {
+    if (topicName(extraction) !== topicName(owner.extraction)) {
+      try {
+        await editForumTopic(botToken, chatId, thread, topicName(extraction));
+      } catch (err) {
+        console.error("topic rename error", err);
+      }
+    }
+  }
+}
+
+type Config = Awaited<ReturnType<typeof getConfig>>;
+
+/**
+ * A correction to a saved purchase, written in its topic: patched from the
+ * open correction card, else from the saved purchase, and offered as a card.
+ * Nothing in the ledger changes until that card's Confirm. Undefined when the
+ * purchase is not saved after all, so the message goes on as a new purchase.
+ */
+async function correctSaved(
+  update: TelegramUpdate,
+  config: Config,
+  owner: ThreadOwner,
+  thread: number,
+): Promise<APIGatewayProxyResultV2 | undefined> {
+  const message = update.message!;
+  const saved = await findSavedPurchase(owner.id);
+  if (!saved) {
+    console.error("saved purchase missing", owner.id);
+    return undefined;
+  }
+  const current = saved.pending?.extraction ?? saved.saved;
+  // A date written alone answers with no reaction, so a resend of one gets none either.
+  const date = message.text ? parseDateReply(message.text, todayToronto()) : null;
+  if ((current.correction_update_id ?? -1) >= update.update_id) {
+    if (!date) await react(config.botToken, message, DONE);
+    return ok("duplicate");
+  }
+  if (date) {
+    const next: Extraction = { ...current, date, date_source: "fix", correction_update_id: update.update_id };
+    return await offerSavedCorrection({ update, config, saved, next, correction: message.text!.trim(), thread, quiet: true });
+  }
+  await react(config.botToken, message, SEEN);
+  const heard = await heardCorrection(message, config, HEARD_NOTHING);
+  if (!heard) return ok("ok");
+  try {
+    const next: Extraction = {
+      ...(await patchExtraction({
+        from: heard.model,
+        apiKey: config.geminiApiKey,
+        current,
+        correction: heard.text,
+        taxonomy: await loadTaxonomy(),
+        bucketRules: config.bucketRules,
+        today: todayToronto(),
+      })),
+      correction_update_id: update.update_id,
+    };
+    return await offerSavedCorrection({ update, config, saved, next, correction: heard.text, thread });
+  } catch (err) {
+    console.error("correction error", err);
+    await replyInTopic(config.botToken, message.chat.id, failureReply(err, "Couldn't apply that. Try again."), thread);
+    await react(config.botToken, message, FAILED);
+    return ok("ok");
+  }
+}
+
+/**
+ * Offers `next` as a correction card for the saved purchase, unless it would
+ * change the kind, fails its checks or changes nothing. Each refusal is a
+ * reply in the topic with no buttons. `quiet` (a date written alone) sets no
+ * reaction on any path.
+ */
+async function offerSavedCorrection(args: {
+  update: TelegramUpdate;
+  config: Config;
+  saved: SavedPurchase;
+  next: Extraction;
+  correction: string;
+  thread: number;
+  quiet?: boolean;
+}): Promise<APIGatewayProxyResultV2> {
+  const { update, config, saved, next, thread } = args;
+  const message = update.message!;
+  const chatId = message.chat.id;
+  const name = topicName(saved.saved);
+  const today = todayToronto();
+  const finish = async (emoji: string) => {
+    if (!args.quiet) await react(config.botToken, message, emoji);
+  };
+  const refuse = async (reply: string) => {
+    await replyInTopic(config.botToken, chatId, reply, thread);
+    await finish(FAILED);
+    return ok("ok");
+  };
+
+  if (next.type !== saved.saved.type) return refuse(kindRefused(saved.saved.type, next.type, name));
+  const checks = validateExtraction(next, await loadTaxonomy());
+  if (!checks.ok) return refuse(formatPreview(next, checks));
+  const changes = correctionChanges(saved.saved, next, today);
+  if (!changes.length) return refuse(nothingToChange(name));
+
+  const offered = await offerCorrection({
+    ingestionId: saved.ingestionId,
+    transactionId: saved.transactionId,
+    telegramUpdateId: update.update_id,
+    rawPayload: update,
+    correction: args.correction,
+    // Exactly what findSavedPurchase read, or the compare-and-set misfires.
+    base: saved.pending?.extraction ?? saved.saved,
+    extraction: next,
+  });
+  if (offered === "duplicate") {
+    await finish(DONE);
+    return ok("duplicate");
+  }
+  if (offered === "changed") return refuse(CHANGED_WHILE_READING);
+
+  try {
+    let oldest: string | null = null;
+    try {
+      oldest = await oldestTransactionDate();
+    } catch (err) {
+      console.error("oldest date error", err);
+    }
+    const shown = { ...checks, warnings: [...checks.warnings, ...dateWarnings(next.date, today, oldest)] };
+    await showCorrectionCard(config.botToken, chatId, offered, {
+      html: formatCorrectionCard(next, shown, today, changes, saved.seriesName),
+      plain: correctionPreview(next, shown, changes, saved.seriesName),
+      thread,
+    });
+  } catch (err) {
+    // The correction is recorded: replying again supersedes it with a new card.
+    console.error("card send error", err);
+  }
+  await finish(DONE);
+  return ok("ok");
+}
+
+/**
+ * The correction card, edited in place over the card of the correction it
+ * superseded, else sent in the topic. A refused edit sends it anew and
+ * retires the old card; a refused rich send falls back to plain text. No
+ * answer or a 5xx clears the card's id, since it may have landed.
+ */
+async function showCorrectionCard(
+  botToken: string,
+  chatId: number,
+  offered: { id: string; cardMessageId: number | null },
+  card: { html: string; plain: string; thread: number },
+): Promise<void> {
+  const keyboard = correctionKeyboard(offered.id);
+  const inherited = offered.cardMessageId;
+  let messageId: number | undefined;
+  try {
+    if (inherited !== null) {
+      try {
+        // offerCorrection already gave this correction the inherited card's id.
+        await editRichMessage(botToken, chatId, inherited, card.html, keyboard);
+        return;
+      } catch (err) {
+        if (!refused(err)) throw err;
+        console.error("correction card edit refused", err);
+      }
+    }
+    try {
+      messageId = await sendRichMessage(botToken, chatId, card.html, keyboard, { thread: card.thread });
+    } catch (err) {
+      if (!refused(err)) throw err;
+      console.error("rich card refused", err);
+      messageId = await sendMessage(botToken, chatId, card.plain, keyboard, { thread: card.thread });
+    }
+  } catch (err) {
+    await setCorrectionCardMessage(offered.id, null);
+    throw err;
+  }
+  await setCorrectionCardMessage(offered.id, messageId ?? null);
+  if (inherited !== null) await retireCard(botToken, chatId, inherited);
 }
 
 /**
@@ -1023,6 +1490,20 @@ async function handleMessage(
     );
   }
 
+  // A text or voice note in a purchase's own topic corrects it (a saved one by a correction card); a photo there is a new purchase.
+  const target = await correctionTarget(message, update.update_id);
+  if (target === "two") {
+    // No reaction: nothing went to Gemini.
+    await replyInTopic(config.botToken, message.chat.id, TOPIC_HAS_TWO, thread!);
+    return ok("ok");
+  }
+  if (target?.status === "confirmed") {
+    const corrected = await correctSaved(update, config, target, thread!);
+    if (corrected) return corrected;
+  } else if (target) {
+    return await correctUnsaved(update, config, target, thread!);
+  }
+
   if (message.photo?.length) {
     return await handlePhoto(update, config);
   }
@@ -1056,6 +1537,87 @@ async function handleMessage(
     await react(config.botToken, message, FAILED);
     return ok("ok");
   }
+}
+
+/**
+ * A tap on a correction card. Confirm applies the correction to the saved
+ * transaction in place and redraws the original card and topic; Discard drops
+ * it and touches neither, the topic included.
+ */
+async function handleCorrectionTap(
+  kind: "c" | "d",
+  correctionId: string,
+  cb: TelegramCallbackQuery,
+  chatId: number,
+  botToken: string,
+): Promise<APIGatewayProxyResultV2> {
+  const tapped = cb.message?.message_id;
+  if (kind === "d") {
+    const r = await discardCorrection(correctionId);
+    if ("handled" in r) {
+      await answerCallbackQuery(botToken, cb.id, CORRECTION_HANDLED[r.handled]);
+      return ok("ok");
+    }
+    await answerCallbackQuery(botToken, cb.id, `Correction discarded: ${topicName(r.saved)} stays as saved.`);
+    await retireCard(botToken, chatId, tapped);
+    return ok("ok");
+  }
+
+  let r: Awaited<ReturnType<typeof confirmCorrection>>;
+  try {
+    r = await confirmCorrection(correctionId);
+  } catch (err) {
+    // As for Confirm on a purchase: a 500 makes Telegram resend the tap for minutes.
+    if (connectionError(err)) throw err;
+    console.error("correction save error", err);
+    if (err instanceof Error && /^correction (changes the kind|failed checks)/.test(err.message)) {
+      // It fails the same on every tap: closed, so the owner replies again instead of tapping in a loop.
+      await discardCorrection(correctionId);
+      await answerCallbackQuery(botToken, cb.id, CORRECTION_REFUSED);
+      await retireCard(botToken, chatId, tapped);
+      return ok("ok");
+    }
+    await answerCallbackQuery(botToken, cb.id, CORRECTION_SAVE_FAILED);
+    return ok("ok");
+  }
+  if (r === "stale") {
+    // Closed: left pending, it would be the base of the next reply and propose undoing the change made since.
+    await discardCorrection(correctionId);
+    await answerCallbackQuery(botToken, cb.id, CORRECTION_STALE);
+    await retireCard(botToken, chatId, tapped);
+    return ok("ok");
+  }
+  if ("handled" in r) {
+    await answerCallbackQuery(botToken, cb.id, CORRECTION_HANDLED[r.handled]);
+    return ok("ok");
+  }
+
+  // The correction is saved: from here every Telegram call is best effort.
+  await answerCallbackQuery(botToken, cb.id, `Saved: ${topicName(r.extraction)}.`);
+  if (tapped !== undefined) {
+    try {
+      await editMessageReplyMarkup(botToken, chatId, tapped, savedCardKeyboard());
+    } catch (err) {
+      console.error("correction card edit error", err);
+    }
+  }
+  if (r.savedCardMessageId !== null) {
+    const series = r.seriesName ? { name: r.seriesName, note: null } : undefined;
+    const html = formatCard(r.extraction, { ok: true, errors: [], warnings: [] }, todayToronto(), undefined, undefined, series, WRITE_HERE);
+    try {
+      await editRichMessage(botToken, chatId, r.savedCardMessageId, html, savedCardKeyboard());
+    } catch (err) {
+      console.error("saved card edit error", err);
+    }
+  }
+  if (r.threadId !== null && topicName(r.extraction) !== topicName(r.saved)) {
+    try {
+      await editForumTopic(botToken, chatId, r.threadId, topicName(r.extraction, "✅ "));
+    } catch (err) {
+      console.error("saved topic rename failed", err);
+    }
+  }
+  return ok("ok");
 }
 
 async function handleCallback(
@@ -1107,6 +1669,9 @@ async function handleCallback(
     await answerCallbackQuery(botToken, cb.id);
     return ok("ok");
   }
+
+  const correction = cb.data?.match(CORRECTION_RE);
+  if (correction) return handleCorrectionTap(correction[1] as "c" | "d", correction[2], cb, chatId, botToken);
 
   const withSeries = cb.data?.match(CONFIRM_SERIES_RE);
   const match = withSeries ?? cb.data?.match(CALLBACK_RE);

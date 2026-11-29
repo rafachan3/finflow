@@ -7,6 +7,7 @@ import {
   validateExtraction,
   type DuplicateMatch,
   type Extraction,
+  type ExtractionItem,
   type TaxonomySnapshot,
 } from "./extraction.js";
 import { mentionPattern, MENTIONS_PAGE, type Mention } from "./mentions.js";
@@ -182,9 +183,12 @@ export async function addMerchant(
          AND (
            EXISTS (
              SELECT 1 FROM ingestions i
+             -- As saved, so a merchant a confirmed correction changed is never linked back.
+             CROSS JOIN LATERAL (SELECT ${SAVED_EXTRACTION("t.id", "i.extraction")}->>'merchant' AS merchant) saved
              WHERE i.transaction_id = t.id
-               AND (${NAMES_MERCHANT("target", "i.extraction->>'merchant'")}
-                    OR ${NAMES_MERCHANT("target", "i.media_merchant")})
+               AND (${NAMES_MERCHANT("target", "saved.merchant")}
+                    OR (saved.merchant IS NOT DISTINCT FROM i.extraction->>'merchant'
+                        AND ${NAMES_MERCHANT("target", "i.media_merchant")}))
            )
            OR (
              NOT EXISTS (SELECT 1 FROM ingestions i WHERE i.transaction_id = t.id)
@@ -528,14 +532,23 @@ export async function setIngestionCardMessage(ingestionId: string, messageId: nu
   await db.query("UPDATE ingestions SET card_message_id = $2 WHERE id = $1", [ingestionId, messageId]);
 }
 
+export type ThreadOwner = {
+  id: string;
+  status: string;
+  extraction: Extraction;
+  cardMessageId: number | null;
+  /** The update that brought the purchase in; a resend of it is not a correction. */
+  telegramUpdateId: number;
+};
+
 /** The purchase whose topic this is, latest first; null for a topic no purchase owns. */
-export async function findIngestionByThread(
-  chatId: number,
-  threadId: number,
-): Promise<{ id: string; status: string; extraction: Extraction } | null> {
+export async function findIngestionByThread(chatId: number, threadId: number): Promise<ThreadOwner | null> {
   const db = await getPool();
-  const result = await db.query<{ id: string; status: string; extraction: Extraction }>(
-    `SELECT id, status, extraction FROM ingestions
+  // float8 holds every update id exactly (they stay far below 2^53); bigint would come back a string.
+  const result = await db.query<ThreadOwner>(
+    `SELECT id, status, extraction, card_message_id AS "cardMessageId",
+            telegram_update_id::float8 AS "telegramUpdateId"
+     FROM ingestions
      WHERE telegram_thread_id = $2
        AND raw_payload #>> '{message,chat,id}' = $1
      ORDER BY created_at DESC, event_index DESC
@@ -548,22 +561,33 @@ export async function findIngestionByThread(
 /**
  * An open purchase of this chat whose card sits in this topic without owning
  * it (its own topic was refused), oldest first; null when there is none.
+ * With `confirmed`, a saved one counts too.
  */
 export async function findSharingIngestion(
   chatId: number,
   threadId: number,
+  opts: { confirmed?: boolean } = {},
 ): Promise<{ id: string; extraction: Extraction } | null> {
   const db = await getPool();
+  const statuses = ["pending", "awaiting_date", "awaiting_edit", ...(opts.confirmed ? ["confirmed"] : [])];
   const result = await db.query<{ id: string; extraction: Extraction }>(
     `SELECT id, extraction FROM ingestions
      WHERE telegram_thread_id IS NULL AND ${WAIT_THREAD} = $2
-       AND status IN ('pending', 'awaiting_date', 'awaiting_edit')
+       AND status = ANY($3::text[])
        AND raw_payload #>> '{message,chat,id}' = $1
      ORDER BY created_at, event_index
      LIMIT 1`,
-    [String(chatId), threadId],
+    [String(chatId), threadId, statuses],
   );
   return result.rows[0] ?? null;
+}
+
+/**
+ * A purchase of this chat that is not discarded sits in this topic as a guest
+ * (its own topic was refused), so the topic holds two purchases.
+ */
+export async function topicHasGuest(chatId: number, threadId: number): Promise<boolean> {
+  return (await findSharingIngestion(chatId, threadId, { confirmed: true })) !== null;
 }
 
 /** One ingestion with its own topic and card message; null for an unknown id. */
@@ -832,6 +856,25 @@ export async function applyIngestionEdit(
 }
 
 /**
+ * A correction by reply: replaces a pending row's extraction only while it
+ * still holds `base`, so a Confirm, Discard or other correction that landed
+ * since `base` was read wins. jsonb equality compares meaning, not text.
+ */
+export async function applyIngestionCorrection(
+  ingestionId: string,
+  base: Extraction,
+  next: Extraction,
+): Promise<boolean> {
+  const db = await getPool();
+  const result = await db.query(
+    `UPDATE ingestions SET extraction = $3::jsonb
+     WHERE id = $1 AND status = 'pending' AND extraction = $2::jsonb`,
+    [ingestionId, JSON.stringify(base), JSON.stringify(next)],
+  );
+  return Boolean(result.rowCount);
+}
+
+/**
  * Leaves a date or edit wait without changing the stored extraction: status
  * back to `pending` so Confirm works again. Idempotent; returns null when the
  * row is no longer waiting. `threadId` is the topic the wait was in.
@@ -878,6 +921,136 @@ async function insertTags(
       `INSERT INTO ${table} (${column}, tag_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
       [rowId, tagId],
     );
+  }
+}
+
+type HeaderIds = {
+  fundingId: number | null;
+  merchantId: number | null;
+  venueId: number | null;
+  channelId: number | null;
+  incomeSourceId: number | null;
+  toAccountId: number | null;
+  fromAccountId: number | null;
+};
+
+/** The ids an extraction's names resolve to; an expense with an unknown funding source throws. */
+async function headerIds(client: PoolClient, extraction: Extraction): Promise<HeaderIds> {
+  const fundingName = fundingSourceToPersist(
+    extraction.type,
+    extraction.funded_by,
+  );
+  const fundingId =
+    fundingName === null
+      ? null
+      : await lookupId(
+          client,
+          `SELECT id FROM funding_sources WHERE name = $1`,
+          [fundingName],
+        );
+  if (extraction.type === "expense" && fundingId === null) {
+    throw new Error(`funding source not found: ${extraction.funded_by}`);
+  }
+
+  const merchantId =
+    extraction.merchant === null
+      ? null
+      : await lookupId(
+          client,
+          // A name match beats another merchant's alias.
+          `SELECT id FROM merchants m
+           WHERE ${NAMES_MERCHANT("m", "$1::text")} AND hidden_at IS NULL
+           ORDER BY (name = $1::text) DESC, (${MERCHANT_KEY("name")} = ${MERCHANT_KEY("$1::text")}) DESC, id LIMIT 1`,
+          [extraction.merchant],
+        );
+
+  const venueId =
+    extraction.venue === null
+      ? null
+      : await lookupId(
+          client,
+          `SELECT id FROM venues WHERE name = $1`,
+          [extraction.venue],
+        );
+
+  // Absent on cards extracted before channels; validation above checked the name.
+  const channelId = extraction.channel
+    ? await lookupId(client, `SELECT id FROM channels WHERE name = $1`, [extraction.channel])
+    : null;
+
+  const incomeSourceId =
+    extraction.income_source === null
+      ? null
+      : await lookupId(
+          client,
+          `SELECT id FROM income_sources WHERE name = $1`,
+          [extraction.income_source],
+        );
+
+  const toAccountId =
+    extraction.to_account === null
+      ? null
+      : await lookupId(
+          client,
+          `SELECT id FROM accounts WHERE name = $1`,
+          [extraction.to_account],
+        );
+
+  // Absent on cards extracted before withdrawals; validation above checked the name.
+  const fromAccountId = extraction.from_account
+    ? await lookupId(client, `SELECT id FROM accounts WHERE name = $1`, [
+        extraction.from_account,
+      ])
+    : null;
+  return { fundingId, merchantId, venueId, channelId, incomeSourceId, toAccountId, fromAccountId };
+}
+
+/** Writes an expense's lines and their tags; income and transfers have none. */
+async function insertLines(client: PoolClient, transactionId: string, extraction: Extraction): Promise<void> {
+  if (extraction.type === "expense") {
+    for (const item of extraction.items) {
+      const sub = await client.query<{ id: number }>(
+        `SELECT s.id
+         FROM subcategories s
+         JOIN categories c ON c.id = s.category_id
+         WHERE c.name = $1 AND s.name = $2`,
+        [item.category, item.subcategory],
+      );
+      if (!sub.rowCount) {
+        throw new Error(
+          `subcategory not found: ${item.category} / ${item.subcategory}`,
+        );
+      }
+      let itemTypeId: number | null = null;
+      if (item.item_type) {
+        const it = await client.query<{ id: number }>(
+          `SELECT t.id
+           FROM item_types t
+           JOIN categories c ON c.id = t.category_id
+           WHERE c.name = $1 AND t.name = $2`,
+          [item.category, item.item_type],
+        );
+        itemTypeId = it.rows[0]?.id ?? null;
+      }
+      const line = await client.query<{ id: string }>(
+        `INSERT INTO transaction_items (
+           transaction_id, description, amount, subcategory_id, item_type_id, bucket, note
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id`,
+        [
+          transactionId,
+          item.description,
+          item.amount,
+          sub.rows[0].id,
+          itemTypeId,
+          item.bucket,
+          // Rows stored before line notes have none.
+          item.note ?? null,
+        ],
+      );
+      // Rows stored before line tags have none.
+      await insertTags(client, "transaction_item_tags", "transaction_item_id", line.rows[0].id, item.tags ?? []);
+    }
   }
 }
 
@@ -934,72 +1107,9 @@ export async function confirmIngestion(
       );
     }
 
-    const fundingName = fundingSourceToPersist(
-      extraction.type,
-      extraction.funded_by,
-    );
-    const fundingId =
-      fundingName === null
-        ? null
-        : await lookupId(
-            client,
-            `SELECT id FROM funding_sources WHERE name = $1`,
-            [fundingName],
-          );
-    if (extraction.type === "expense" && fundingId === null) {
-      throw new Error(`funding source not found: ${extraction.funded_by}`);
-    }
-
-    const merchantId =
-      extraction.merchant === null
-        ? null
-        : await lookupId(
-            client,
-            // A name match beats another merchant's alias.
-            `SELECT id FROM merchants m
-             WHERE ${NAMES_MERCHANT("m", "$1::text")} AND hidden_at IS NULL
-             ORDER BY (name = $1::text) DESC, (${MERCHANT_KEY("name")} = ${MERCHANT_KEY("$1::text")}) DESC, id LIMIT 1`,
-            [extraction.merchant],
-          );
-
-    const venueId =
-      extraction.venue === null
-        ? null
-        : await lookupId(
-            client,
-            `SELECT id FROM venues WHERE name = $1`,
-            [extraction.venue],
-          );
-
-    // Absent on cards extracted before channels; validation above checked the name.
-    const channelId = extraction.channel
-      ? await lookupId(client, `SELECT id FROM channels WHERE name = $1`, [extraction.channel])
-      : null;
-
-    const incomeSourceId =
-      extraction.income_source === null
-        ? null
-        : await lookupId(
-            client,
-            `SELECT id FROM income_sources WHERE name = $1`,
-            [extraction.income_source],
-          );
-
-    const toAccountId =
-      extraction.to_account === null
-        ? null
-        : await lookupId(
-            client,
-            `SELECT id FROM accounts WHERE name = $1`,
-            [extraction.to_account],
-          );
-
-    // Absent on cards extracted before withdrawals; validation above checked the name.
-    const fromAccountId = extraction.from_account
-      ? await lookupId(client, `SELECT id FROM accounts WHERE name = $1`, [
-          extraction.from_account,
-        ])
-      : null;
+    const {
+      fundingId, merchantId, venueId, channelId, incomeSourceId, toAccountId, fromAccountId,
+    } = await headerIds(client, extraction);
 
     // FOR KEY SHARE holds off a concurrent delete until this commits; one that
     // committed first leaves no row, so the payment saves in no series.
@@ -1049,51 +1159,7 @@ export async function confirmIngestion(
       );
     }
 
-    if (extraction.type === "expense") {
-      for (const item of extraction.items) {
-        const sub = await client.query<{ id: number }>(
-          `SELECT s.id
-           FROM subcategories s
-           JOIN categories c ON c.id = s.category_id
-           WHERE c.name = $1 AND s.name = $2`,
-          [item.category, item.subcategory],
-        );
-        if (!sub.rowCount) {
-          throw new Error(
-            `subcategory not found: ${item.category} / ${item.subcategory}`,
-          );
-        }
-        let itemTypeId: number | null = null;
-        if (item.item_type) {
-          const it = await client.query<{ id: number }>(
-            `SELECT t.id
-             FROM item_types t
-             JOIN categories c ON c.id = t.category_id
-             WHERE c.name = $1 AND t.name = $2`,
-            [item.category, item.item_type],
-          );
-          itemTypeId = it.rows[0]?.id ?? null;
-        }
-        const line = await client.query<{ id: string }>(
-          `INSERT INTO transaction_items (
-             transaction_id, description, amount, subcategory_id, item_type_id, bucket, note
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id`,
-          [
-            transactionId,
-            item.description,
-            item.amount,
-            sub.rows[0].id,
-            itemTypeId,
-            item.bucket,
-            // Rows stored before line notes have none.
-            item.note ?? null,
-          ],
-        );
-        // Rows stored before line tags have none.
-        await insertTags(client, "transaction_item_tags", "transaction_item_id", line.rows[0].id, item.tags ?? []);
-      }
-    }
+    await insertLines(client, transactionId, extraction);
 
     await insertTags(client, "transaction_tags", "transaction_id", transactionId, extraction.tags);
 
@@ -1121,4 +1187,466 @@ export async function confirmIngestion(
   } finally {
     client.release();
   }
+}
+
+/**
+ * A saved transaction with its lines and tags, as one jsonb value: what a
+ * correction's before, after and staleness check compare. to_jsonb(row)
+ * takes in a column added later. `id` is a SQL expression; the snap_ aliases
+ * keep it from naming a table of the query it sits in.
+ */
+const SNAPSHOT = (id: string) => `(
+  SELECT jsonb_build_object(
+    'transaction', to_jsonb(snap_t),
+    'items', coalesce((
+      SELECT jsonb_agg((to_jsonb(snap_i) - 'id' - 'transaction_id') || jsonb_build_object('tags', coalesce((
+               SELECT jsonb_agg(snap_it.tag_id ORDER BY snap_it.tag_id) FROM transaction_item_tags snap_it
+               WHERE snap_it.transaction_item_id = snap_i.id), '[]'::jsonb))
+             ORDER BY snap_i.description, snap_i.amount, snap_i.id)
+      FROM transaction_items snap_i WHERE snap_i.transaction_id = snap_t.id), '[]'::jsonb),
+    'tags', coalesce((SELECT jsonb_agg(snap_g.tag_id ORDER BY snap_g.tag_id) FROM transaction_tags snap_g
+                      WHERE snap_g.transaction_id = snap_t.id), '[]'::jsonb))
+  FROM transactions snap_t WHERE snap_t.id = ${id})`;
+
+/** The purchase as last saved: the latest confirmed correction's extraction, else the ingestion's. */
+const SAVED_EXTRACTION = (transactionId: string, ingestionExtraction: string) => `coalesce((
+  SELECT head.extraction FROM transaction_corrections head
+  WHERE head.transaction_id = ${transactionId} AND head.status = 'confirmed'
+  ORDER BY head.decided_at DESC, head.created_at DESC LIMIT 1), ${ingestionExtraction})`;
+
+type SavedRow = {
+  ingestionId: string;
+  transactionId: string;
+  threadId: number | null;
+  cardMessageId: number | null;
+  saved: Extraction;
+  seriesName: string | null;
+};
+
+type StoredHeader = {
+  date: string;
+  amount: string;
+  description: string;
+  merchant: string | null;
+  venue: string | null;
+  channel: string | null;
+  notes: string | null;
+  funding: string | null;
+  incomeSource: string | null;
+  fromAccount: string | null;
+  toAccount: string | null;
+};
+
+type StoredLine = {
+  description: string;
+  amount: string;
+  category: string;
+  subcategory: string;
+  itemType: string | null;
+  bucket: ExtractionItem["bucket"];
+  note: string | null;
+  tags: string[];
+};
+
+/** The same names, in the order `kept` gives them when it holds exactly these. */
+function sameTags(kept: string[] | undefined, stored: string[]): string[] {
+  const sorted = (tags: string[]) => JSON.stringify([...tags].sort());
+  return kept && sorted(kept) === sorted(stored) ? kept : stored;
+}
+
+/**
+ * The extraction with what the database holds for it laid over: rows can be
+ * changed after saving (a backfill, a fix by SQL), and a correction starts
+ * from what is saved. A line keeps the extraction's other keys (price, taxes,
+ * bucket_why) when one with its description and amount is there; an unknown
+ * merchant name, which saved no merchant, stays.
+ */
+function overlaySaved(
+  extraction: Extraction,
+  header: StoredHeader,
+  lines: StoredLine[],
+  tags: string[],
+): Extraction {
+  const unused = [...extraction.items];
+  const matched: ExtractionItem[] = [];
+  const unmatched: ExtractionItem[] = [];
+  for (const line of lines) {
+    const at = unused.findIndex((i) => i.description === line.description && i.amount === line.amount);
+    const from = at < 0 ? undefined : unused.splice(at, 1)[0];
+    const item: ExtractionItem = {
+      ...from,
+      description: line.description,
+      amount: line.amount,
+      category: line.category,
+      subcategory: line.subcategory,
+      item_type: line.itemType,
+      bucket: line.bucket,
+      note: line.note,
+      tags: sameTags(from?.tags, line.tags),
+    };
+    (from ? matched : unmatched).push(item);
+  }
+  // Matched lines keep the extraction's order; the SQL orders the rest.
+  matched.sort((a, b) => extraction.items.findIndex((i) => i.description === a.description && i.amount === a.amount)
+    - extraction.items.findIndex((i) => i.description === b.description && i.amount === b.amount));
+  return {
+    ...extraction,
+    date: header.date,
+    amount: header.amount,
+    description: header.description,
+    merchant: header.merchant ?? extraction.merchant,
+    venue: header.venue,
+    channel: header.channel,
+    notes: header.notes,
+    funded_by: extraction.type === "expense" ? header.funding : extraction.funded_by,
+    income_source: header.incomeSource,
+    from_account: header.fromAccount,
+    to_account: header.toAccount,
+    items: [...matched, ...unmatched],
+    tags: sameTags(extraction.tags, tags),
+  };
+}
+
+/** A confirmed ingestion's saved purchase, as the database holds it; null when it is not confirmed. */
+async function savedRow(q: Querier, ingestionId: string): Promise<SavedRow | null> {
+  const result = await q.query<Omit<SavedRow, "saved"> & { extraction: Extraction; header: StoredHeader }>(
+    `SELECT i.id AS "ingestionId", i.transaction_id AS "transactionId",
+            i.telegram_thread_id AS "threadId", i.card_message_id AS "cardMessageId",
+            ${SAVED_EXTRACTION("i.transaction_id", "i.extraction")} AS extraction,
+            s.name AS "seriesName",
+            json_build_object(
+              'date', t.occurred_on::text, 'amount', t.amount::text, 'description', t.description,
+              'merchant', m.name, 'venue', v.name, 'channel', ch.name, 'notes', t.notes,
+              'funding', f.name, 'incomeSource', src.name, 'fromAccount', fa.name, 'toAccount', ta.name
+            ) AS header
+     FROM ingestions i
+     JOIN transactions t ON t.id = i.transaction_id
+     LEFT JOIN recurring_series s ON s.id = t.recurring_series_id
+     LEFT JOIN merchants m ON m.id = t.merchant_id
+     LEFT JOIN venues v ON v.id = t.venue_id
+     LEFT JOIN channels ch ON ch.id = t.channel_id
+     LEFT JOIN funding_sources f ON f.id = t.funding_source_id
+     LEFT JOIN income_sources src ON src.id = t.income_source_id
+     LEFT JOIN accounts fa ON fa.id = t.from_account_id
+     LEFT JOIN accounts ta ON ta.id = t.to_account_id
+     WHERE i.id = $1 AND i.status = 'confirmed'`,
+    [ingestionId],
+  );
+  const found = result.rows[0];
+  if (!found) return null;
+  const lines = await q.query<StoredLine>(
+    `SELECT i.description, i.amount::text AS amount, c.name AS category, s.name AS subcategory,
+            it.name AS "itemType", i.bucket::text AS bucket, i.note,
+            array(SELECT g.name FROM transaction_item_tags x JOIN tags g ON g.id = x.tag_id
+                  WHERE x.transaction_item_id = i.id ORDER BY g.name) AS tags
+     FROM transaction_items i
+     JOIN subcategories s ON s.id = i.subcategory_id
+     JOIN categories c ON c.id = s.category_id
+     LEFT JOIN item_types it ON it.id = i.item_type_id
+     WHERE i.transaction_id = $1
+     ORDER BY i.description, i.amount, i.id`,
+    [found.transactionId],
+  );
+  const tags = await q.query<{ name: string }>(
+    `SELECT g.name FROM transaction_tags t JOIN tags g ON g.id = t.tag_id
+     WHERE t.transaction_id = $1 ORDER BY g.name`,
+    [found.transactionId],
+  );
+  const { extraction, header, ...row } = found;
+  return { ...row, saved: overlaySaved(extraction, header, lines.rows, tags.rows.map((t) => t.name)) };
+}
+
+/** A line as the database keeps it, so a difference only in how it was written never replaces the lines. */
+function persistedLines(items: ExtractionItem[]): string {
+  return JSON.stringify(
+    items
+      .map((i) => JSON.stringify([
+        i.description, i.amount, i.category, i.subcategory, i.item_type ?? null, i.bucket, i.note ?? null,
+        [...(i.tags ?? [])].sort(),
+      ]))
+      .sort(),
+  );
+}
+
+export type SavedPurchase = SavedRow & {
+  /** The open correction card, if any. */
+  pending: { id: string; extraction: Extraction; cardMessageId: number | null } | null;
+};
+
+/**
+ * The open correction of transaction `id`, while the transaction is still as it
+ * was when the correction was offered. One made before a change elsewhere is no
+ * base for the next reply: built on, it would undo that change on Confirm.
+ */
+const OPEN_FRESH = (id: string) =>
+  `transaction_id = ${id} AND status = 'pending' AND before IS NOT DISTINCT FROM ${SNAPSHOT(id)}`;
+
+/** A confirmed purchase as last saved, with its open correction (none when it is stale); null when the ingestion is not confirmed. */
+export async function findSavedPurchase(ingestionId: string): Promise<SavedPurchase | null> {
+  const db = await getPool();
+  const row = await savedRow(db, ingestionId);
+  if (!row) return null;
+  const open = await db.query<{ id: string; extraction: Extraction; cardMessageId: number | null }>(
+    `SELECT id, extraction, card_message_id AS "cardMessageId"
+     FROM transaction_corrections WHERE ${OPEN_FRESH("$1")}`,
+    [row.transactionId],
+  );
+  return { ...row, pending: open.rows[0] ?? null };
+}
+
+/** Runs `fn` in one database transaction; an early return writes nothing, so it commits nothing. */
+async function inTransaction<T>(fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  const db = await getPool();
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const value = await fn(client);
+    await client.query("COMMIT");
+    return value;
+  } catch (err) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      // already rolled back or connection broken
+    }
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export type CorrectionOffer = {
+  ingestionId: string;
+  transactionId: string;
+  telegramUpdateId: number;
+  rawPayload: unknown;
+  correction: string;
+  /** What the patch started from: the open correction's extraction, else the saved one. */
+  base: Extraction;
+  extraction: Extraction;
+};
+
+/**
+ * Records a correction card for a saved purchase, superseding the open one
+ * and taking over its card message. "duplicate": this update already made
+ * one. "changed": the purchase moved on from `base` (another correction was
+ * offered or confirmed), so the patch is stale.
+ */
+export async function offerCorrection(
+  offer: CorrectionOffer,
+): Promise<{ id: string; cardMessageId: number | null } | "duplicate" | "changed"> {
+  try {
+    return await inTransaction(async (client) => {
+      // Serialises every offer and Confirm on this purchase.
+      const locked = await client.query(`SELECT 1 FROM transactions WHERE id = $1 FOR UPDATE`, [offer.transactionId]);
+      if (!locked.rowCount) return "changed";
+      const seen = await client.query(
+        `SELECT 1 FROM transaction_corrections WHERE telegram_update_id = $1`,
+        [offer.telegramUpdateId],
+      );
+      if (seen.rowCount) return "duplicate";
+      // Read under the lock: the saved purchase as findSavedPurchase built it, unless rows changed since.
+      const saved = await savedRow(client, offer.ingestionId);
+      if (saved?.transactionId !== offer.transactionId) {
+        throw new Error(`ingestion ${offer.ingestionId} did not save transaction ${offer.transactionId}`);
+      }
+      // Compared as jsonb, so key order and spacing never count as a change.
+      const current = await client.query<{ changed: boolean }>(
+        `SELECT coalesce(
+           (SELECT extraction FROM transaction_corrections WHERE ${OPEN_FRESH("$1")}),
+           $2::jsonb
+         ) IS DISTINCT FROM $3::jsonb AS changed`,
+        [offer.transactionId, JSON.stringify(saved.saved), JSON.stringify(offer.base)],
+      );
+      if (current.rows[0].changed) return "changed";
+      const superseded = await client.query<{ cardMessageId: number | null }>(
+        `UPDATE transaction_corrections SET status = 'superseded', decided_at = now()
+         WHERE transaction_id = $1 AND status = 'pending'
+         RETURNING card_message_id AS "cardMessageId"`,
+        [offer.transactionId],
+      );
+      const cardMessageId = superseded.rows[0]?.cardMessageId ?? null;
+      const inserted = await client.query<{ id: string }>(
+        `INSERT INTO transaction_corrections (
+           transaction_id, ingestion_id, telegram_update_id, raw_payload, correction,
+           base, extraction, before, card_message_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, ${SNAPSHOT("$1::uuid")}, $8)
+         RETURNING id`,
+        [
+          offer.transactionId,
+          offer.ingestionId,
+          offer.telegramUpdateId,
+          JSON.stringify(offer.rawPayload),
+          offer.correction,
+          JSON.stringify(offer.base),
+          JSON.stringify(offer.extraction),
+          cardMessageId,
+        ],
+      );
+      return { id: inserted.rows[0].id, cardMessageId };
+    });
+  } catch (err) {
+    // The unique update id is the backstop for an offer of this update racing another purchase's.
+    if (isUniqueViolation(err)) return "duplicate";
+    throw err;
+  }
+}
+
+/** The correction card the owner taps; null when none is live. */
+export async function setCorrectionCardMessage(correctionId: string, messageId: number | null): Promise<void> {
+  const db = await getPool();
+  await db.query("UPDATE transaction_corrections SET card_message_id = $2 WHERE id = $1", [correctionId, messageId]);
+}
+
+export type CorrectionDecided = {
+  ingestionId: string;
+  transactionId: string;
+  threadId: number | null;
+  savedCardMessageId: number | null;
+  correctionCardMessageId: number | null;
+  /** The purchase before this correction. */
+  saved: Extraction;
+  /** The correction. */
+  extraction: Extraction;
+  /** The transaction's recurring series, which a correction never changes. */
+  seriesName: string | null;
+};
+export type CorrectionHandled = { handled: "confirmed" | "discarded" | "superseded" };
+
+type CorrectionRow = {
+  status: "pending" | CorrectionHandled["handled"];
+  transactionId: string;
+  ingestionId: string;
+  extraction: Extraction;
+  cardMessageId: number | null;
+};
+
+const CORRECTION_COLUMNS = `status, transaction_id AS "transactionId", ingestion_id AS "ingestionId",
+  extraction, card_message_id AS "cardMessageId"`;
+
+function decided(row: SavedRow, correction: CorrectionRow): CorrectionDecided {
+  return {
+    ingestionId: row.ingestionId,
+    transactionId: row.transactionId,
+    threadId: row.threadId,
+    savedCardMessageId: row.cardMessageId,
+    correctionCardMessageId: correction.cardMessageId,
+    saved: row.saved,
+    extraction: correction.extraction,
+    seriesName: row.seriesName,
+  };
+}
+
+/**
+ * Applies a correction card to its saved transaction, in place (same id).
+ * Only the fields, lines and tags that differ from the saved purchase are
+ * written, so what was set on the transaction since (a merchant linked by the
+ * mention review, the recurring link and its flag) stays. "stale": the
+ * transaction changed since the card was made.
+ */
+export async function confirmCorrection(
+  correctionId: string,
+): Promise<CorrectionDecided | CorrectionHandled | "stale"> {
+  return inTransaction(async (client) => {
+    // A correction's transaction never changes, so read it unlocked and lock
+    // the transaction first: the same order as offerCorrection, so the two
+    // cannot deadlock.
+    const target = await client.query<{ transactionId: string }>(
+      `SELECT transaction_id AS "transactionId" FROM transaction_corrections WHERE id = $1`,
+      [correctionId],
+    );
+    // A correction goes only with its transaction (on delete cascade).
+    if (!target.rowCount) return { handled: "discarded" as const };
+    const tx = target.rows[0].transactionId;
+    await client.query(`SELECT 1 FROM transactions WHERE id = $1 FOR UPDATE`, [tx]);
+    const locked = await client.query<CorrectionRow>(
+      `SELECT ${CORRECTION_COLUMNS} FROM transaction_corrections WHERE id = $1 FOR UPDATE`,
+      [correctionId],
+    );
+    const correction = locked.rows[0];
+    if (correction.status !== "pending") return { handled: correction.status };
+    const stale = await client.query<{ stale: boolean }>(
+      `SELECT ${SNAPSHOT("c.transaction_id")} IS DISTINCT FROM c.before AS stale
+       FROM transaction_corrections c WHERE c.id = $1`,
+      [correctionId],
+    );
+    if (stale.rows[0].stale) return "stale" as const;
+
+    const row = await savedRow(client, correction.ingestionId);
+    if (!row || row.transactionId !== tx) {
+      throw new Error(`correction ${correctionId} is not on its ingestion's saved transaction`);
+    }
+    const { saved } = row;
+    const { extraction } = correction;
+    // The handler refuses this before offering; a kind is never changed in place.
+    if (extraction.type !== saved.type) throw new Error("correction changes the kind");
+    const checks = validateExtraction(extraction, await loadTaxonomy(client));
+    if (!checks.ok) throw new Error(`correction failed checks: ${checks.errors.join("; ")}`);
+
+    const ids = await headerIds(client, extraction);
+    // [column, saved value, corrected value, what to write]. The column names
+    // are this fixed list, never data. type, is_recurring, recurring_series_id
+    // and created_at are never written.
+    const header: [string, unknown, unknown, unknown][] = [
+      ["occurred_on", saved.date, extraction.date, extraction.date],
+      ["amount", saved.amount, extraction.amount, extraction.amount],
+      ["description", saved.description, extraction.description, extraction.description],
+      ["merchant_id", saved.merchant, extraction.merchant, ids.merchantId],
+      ["venue_id", saved.venue, extraction.venue, ids.venueId],
+      ["channel_id", saved.channel, extraction.channel, ids.channelId],
+      ["notes", saved.notes, extraction.notes, extraction.notes ?? null],
+      [
+        "funding_source_id",
+        fundingSourceToPersist(saved.type, saved.funded_by),
+        fundingSourceToPersist(extraction.type, extraction.funded_by),
+        ids.fundingId,
+      ],
+      ["income_source_id", saved.income_source, extraction.income_source, ids.incomeSourceId],
+      ["from_account_id", saved.from_account, extraction.from_account, ids.fromAccountId],
+      ["to_account_id", saved.to_account, extraction.to_account, ids.toAccountId],
+    ];
+    // Absent and null are the same column value.
+    const changed = header.filter(([, before, after]) => (before ?? null) !== (after ?? null));
+    if (changed.length) {
+      await client.query(
+        `UPDATE transactions SET ${changed.map(([column], i) => `${column} = $${i + 2}`).join(", ")} WHERE id = $1`,
+        [tx, ...changed.map(([, , , value]) => value)],
+      );
+    }
+    if (persistedLines(saved.items) !== persistedLines(extraction.items)) {
+      await client.query(`DELETE FROM transaction_items WHERE transaction_id = $1`, [tx]);
+      await insertLines(client, tx, extraction);
+    }
+    if (JSON.stringify([...saved.tags].sort()) !== JSON.stringify([...extraction.tags].sort())) {
+      await client.query(`DELETE FROM transaction_tags WHERE transaction_id = $1`, [tx]);
+      await insertTags(client, "transaction_tags", "transaction_id", tx, extraction.tags);
+    }
+
+    await client.query(
+      `UPDATE transaction_corrections c
+       SET status = 'confirmed', decided_at = now(), after = ${SNAPSHOT("c.transaction_id")}
+       WHERE c.id = $1`,
+      [correctionId],
+    );
+    return decided(row, correction);
+  });
+}
+
+/** Drops a correction card; the saved transaction is never touched. */
+export async function discardCorrection(correctionId: string): Promise<CorrectionDecided | CorrectionHandled> {
+  const db = await getPool();
+  const result = await db.query<CorrectionRow>(
+    `UPDATE transaction_corrections SET status = 'discarded', decided_at = now()
+     WHERE id = $1 AND status = 'pending'
+     RETURNING ${CORRECTION_COLUMNS}`,
+    [correctionId],
+  );
+  const correction = result.rows[0];
+  if (!correction) {
+    const now = await db.query<CorrectionRow>(`SELECT status FROM transaction_corrections WHERE id = $1`, [correctionId]);
+    return { handled: (now.rows[0]?.status ?? "discarded") as CorrectionHandled["handled"] };
+  }
+  const row = await savedRow(db, correction.ingestionId);
+  if (!row) throw new Error(`correction ${correctionId} has no saved purchase`);
+  return decided(row, correction);
 }

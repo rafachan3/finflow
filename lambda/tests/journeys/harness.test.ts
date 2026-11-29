@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { editMessageReplyMarkup, sendMessage, sendRichMessage, answerCallbackQuery, downloadTelegramFile } from "../../src/telegram.js";
-import { chat, shownDate, takeStrayRequests, takeTelegramRejections, todayToronto, useJourneys } from "./harness.js";
+import { editMessageReplyMarkup, editRichMessage, sendMessage, sendRichMessage, deleteMessage, createForumTopic, deleteForumTopic, answerCallbackQuery, downloadTelegramFile } from "../../src/telegram.js";
+import { chat, labels, shownDate, takeStrayRequests, takeTelegramRejections, todayToronto, useJourneys } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
   const { journeyConfig } = await import("./harness.js");
@@ -131,5 +131,48 @@ describe("the journey fakes", () => {
     expect(shownDate(`${year}-11-24`)).toBe("Nov 24");
     expect(shownDate(`${year}-01-05`)).toBe("Jan 5");
     expect(shownDate("2019-11-24")).toBe("Nov 24, 2019");
+  });
+
+  it("a rich edit replaces what the card shows and keeps it rich", async () => {
+    const keyboard = { inline_keyboard: [[{ text: "Confirm", callback_data: "c:1" }]] };
+    const id = (await sendRichMessage("t", 1, "<h3>A</h3>", keyboard))!;
+    await editRichMessage("t", 1, id, "<h3>B</h3><p>c</p>", keyboard);
+    const shown = chat.current(chat.last());
+    expect(shown).toMatchObject({ text: "B\nc", rich: true, html: "<h3>B</h3><p>c</p>" });
+    expect(labels(shown)).toEqual(["Confirm"]);
+    await expect(editRichMessage("t", 1, id, "<h3>B</h3><p>c</p>", keyboard)).resolves.toBeUndefined();
+    expect(takeTelegramRejections()).toEqual(["editMessageText: message is not modified"]);
+  });
+
+  it("the fake refuses or drops the next text edits it is told to", async () => {
+    const keyboard = { inline_keyboard: [[{ text: "Confirm", callback_data: "c:1" }]] };
+    const id = (await sendRichMessage("t", 1, "<p>A</p>", keyboard))!;
+    chat.failNextEdits(1);
+    await expect(editRichMessage("t", 1, id, "<p>B</p>", keyboard)).rejects.toThrow(/HTTP 400/);
+    chat.dropNextEdits(1);
+    await expect(editRichMessage("t", 1, id, "<p>B</p>", keyboard)).rejects.toThrow();
+    chat.failNextEdits(1);
+    await editMessageReplyMarkup("t", 1, id, { inline_keyboard: [] });
+    await expect(editRichMessage("t", 1, id, "<p>B</p>", keyboard)).rejects.toThrow(/HTTP 400/);
+    expect(chat.current(chat.last()).text).toBe("A");
+  });
+
+  it("refuse a rich edit of a deleted message but accept one into a deleted topic", async () => {
+    const keyboard = { inline_keyboard: [] };
+    const gone = (await sendRichMessage("t", 1, "<p>A</p>"))!;
+    await deleteMessage("t", 1, gone);
+    await expect(editRichMessage("t", 1, gone, "<p>B</p>", keyboard)).rejects.toThrow(/message to edit not found/);
+    await expect(editRichMessage("t", 1, gone, "<blink>B</blink>", keyboard)).rejects.toThrow(/HTTP 400/);
+    expect(takeTelegramRejections()).toEqual([
+      "editMessageText: message to edit not found",
+      "editMessageText: can't parse rich message: unsupported tag <blink>",
+    ]);
+
+    const thread = await createForumTopic("t", 1, "Sandwich Shop");
+    const card = (await sendRichMessage("t", 1, "<p>A</p>", undefined, { thread }))!;
+    await deleteForumTopic("t", 1, thread);
+    await expect(editRichMessage("t", 1, card, "<p>B</p>", keyboard)).resolves.toBeUndefined();
+    expect(chat.calls("editMessageText")).toHaveLength(1);
+    expect(takeTelegramRejections()).toEqual([]);
   });
 });

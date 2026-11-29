@@ -78,6 +78,8 @@ export type Extraction = {
   /** `bucket` only on rows from before 2026-10-28. */
   usage?: { extractor?: TokenUsage; bucket?: TokenUsage };
   meta?: ExtractionMeta;
+  /** The update id of the last correction applied by reply; a resend of it, or of an older update, is not applied again. */
+  correction_update_id?: number;
 };
 
 export type TaxonomySnapshot = {
@@ -677,6 +679,7 @@ export function formatPreview(
   position?: { index: number; count: number },
   hint?: string,
   series?: { name: string; note: string | null },
+  write?: string,
 ): string {
   const lines: string[] = [];
   const title =
@@ -751,6 +754,6 @@ export function formatPreview(
   }
 
   const text = lines.join("\n");
-  if (text.length <= 4000) return text;
-  return `${text.slice(0, 3900)}\n…truncated`;
+  const body = text.length <= 4000 ? text : `${text.slice(0, 3900)}\n…truncated`;
+  return write ? `${body}\n${write}` : body;
 }

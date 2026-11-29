@@ -2,7 +2,7 @@
 
 Living state of the project. Read this first; update it whenever work lands.
 
-**Last updated:** 2026-11-28
+**Last updated:** 2026-11-29
 **Current phase:** Phase 5 (Grafana) under way: D (This month) merged as #137 and applied 2026-11-09; feedback round 1 merged as #140 and applied 2026-11-10; round 2 (income in money, Trends dashboard, no time picker) merged as #141 and applied 2026-11-10; round 3 (unallocated cash, shorter tooltips, Trends grown to three panels) merged as #143 and applied 2026-11-10; round 4 (leaner cards, Trends at six panels) merged as #145 and applied 2026-11-10, waiting for the owner's look; the nightly now builds models on one thread (deadlock fix, DECISIONS 2026-11-15); round 5 (one income-and-buckets chart, per-bucket category tables, Ledger v1 with click-through) merged as #151 (`249efd3`) and applied 2026-11-15; round 6 (denser layouts, recurring, merchants, largest purchases, Ledger period) merged as #157 (`69d41fa`) and applied 2026-11-15; round 7 (design review fixes, weekday and pay-cycle views, recurring commitments, fuller Ledger; the Review dashboard is dropped) merged as #159 (`f6d49a6`) and applied 2026-11-16; round 8 (income line joined again, merchant and venue kept apart, Ledger periods and category table, plus three new dashboards: Tags and merchants, Income and financial future, Reliance on others) merged as #161, #162, #165, #166 (migration 0024, pushed, `dbt-nightly` dispatched and green), #167 and #168 (`6728598`) and applied 2026-11-16, waiting for the owner's look. **Owner step:** mark the support source in the database (`update income_sources set is_support = true where name = ...`); until then Reliance on others shows support as zero. **Next:** the owner's feedback on round 8. "Needs attention" is on hold until the owner rules (the recommendation is not to build it): on 2026-11-16 it would have listed nothing (nightly ledger health: no warnings, no future-dated entries), and of the 35 pairs the duplicate test first raised one was a real duplicate; the nightly ledger-health issue already covers it
 
 ## Phase progress
@@ -772,7 +772,54 @@ Fixed after Stage 2 (2026-11-28): a saved Edit correction whose corrected card
 cannot be sent is logged and gets 👍, not "Couldn't apply that" and 😢;
 `/pending` recovers the card (DECISIONS.md 2026-11-28, second entry).
 
-Next: Stage 3 (corrections by reply).
+Next: Stage 3 (corrections by reply), built below.
+
+## Telegram topics, Stage 3 (built 2026-11-29, not deployed)
+
+Branch `feat/telegram-corrections-by-reply`; the code deploys when the PR
+merges. **Migration 0028** (`transaction_corrections`, a table for corrections to
+a saved purchase) is not applied to production: the chief of staff runs
+`supabase db push --dry-run`, then `supabase db push`, before merging, so it is
+true once the PR is merged. No infra change and no dbt change. One golden
+extended (`edit-tip`, re-recorded live, never hand-written); goldens stay at 20
+cases. An opus-level code review is a merge gate, because this changes saved
+data. DATA_MODEL.md, TESTING.md and DECISIONS.md carry the matching rows and
+entries. Telegram facts for editing cards and reply targets are in the
+untracked note `docs/superpowers/research/2026-11-24-telegram-card-ux.md`
+(Stage 3 live results, Task 1) and the probe script
+`docs/superpowers/research/tg-spike/stage3_live.py`.
+
+What changes for the owner:
+- A correction is a text or voice note written in the purchase's topic.
+- An unsaved card is fixed in place: its values change on the same card, and a
+  second correction that overtakes the first gets "That card changed while I was
+  reading your message. Send the change again."
+- A saved purchase is fixed through a correction card that shows what changed.
+  It starts from the saved rows, so values changed after saving survive. Another
+  reply builds on an open correction card only while the purchase is unchanged
+  since that card; after a change elsewhere it starts from the saved rows again,
+  so Confirm keeps that change. Confirm
+  applies it in place (the transaction is locked before the correction); Discard
+  keeps the saved purchase. A Confirm on a stale correction closes it. A change
+  of kind is refused with a reply.
+- A card inside its own topic has only Confirm and Discard, plus the line
+  "Write here to change anything" (or "Write the date here to fix it" when the
+  date is missing, with only Discard). The series toggle stays. Cards outside a
+  topic keep today's keyboard, and the old `e:` and `f:` card buttons (and the
+  waiting prompt's `k:`) still work.
+- A date written alone in the topic fixes the date without calling Gemini and
+  gets no reaction; a date inside a sentence goes to the patch.
+- A text in a purchase topic is now always a correction, even one that reads
+  like a new purchase; a photo is still a new purchase.
+- Refusal replies are best effort and never fail the update.
+- `/addmerchant` links a corrected purchase by its merchant as corrected, never
+  by the name it was first read with.
+
+Not yet checked: the live phone behaviour. Stage 3's own acceptance is the
+journeys and unit tests on this branch; no roadmap phase acceptance check is
+claimed here.
+
+Next: the opus-level review, then the migration push and merge.
 
 ## Gemini deadline (2026-11-27, merged as #198 `32722da`; the tap fix as #199 `e3df2bb`)
 

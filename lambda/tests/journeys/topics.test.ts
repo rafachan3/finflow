@@ -101,6 +101,8 @@ describe("each purchase in its own topic", () => {
     expect(card2.thread).toBeDefined();
     expect(card2.thread).not.toBe(card1.thread);
     expect((await ledger.ingestions())[1].telegram_thread_id).toBe(card2.thread);
+    // A photo is not a correction.
+    expect(chat.current(card1).text).toBe(card1.text);
   });
 
   it("if a new topic cannot be created, the extra purchase's card goes to the message's topic", async () => {
@@ -149,7 +151,7 @@ describe("each purchase in its own topic", () => {
     gemini.extract = golden("text-with-note").recorded;
     await chat.text("14 lunch at Sandwich Shop");
     const card = cards().at(-1)!;
-    await chat.tap(card, "Fix date");
+    await chat.oldButton(card, "Fix date");
     sent = chat.replies().length;
 
     await chat.topicRenamedNotice(card.thread!, "Lunch");
@@ -207,7 +209,7 @@ describe("Fix date and Edit inside a purchase topic", () => {
     await chat.photo();
     const [card] = cards();
 
-    await chat.tap(card, "Fix date");
+    await chat.oldButton(card, "Fix date");
     const prompt = chat.last();
     expect(prompt.text).toBe("Send the date as YYYY-MM-DD, Aug 10, or yesterday.");
     expect(prompt.thread).toBe(card.thread);
@@ -229,7 +231,7 @@ describe("Fix date and Edit inside a purchase topic", () => {
     await chat.text("14 lunch at Sandwich Shop");
     const [card] = cards();
 
-    await chat.tap(card, "Edit");
+    await chat.oldButton(card, "Edit");
     expect(chat.last().thread).toBe(card.thread);
     gemini.patch = golden("edit-amount").recorded;
     await chat.inTopic(card.thread!).text("it was 14.50");
@@ -242,7 +244,7 @@ describe("Fix date and Edit inside a purchase topic", () => {
     gemini.extract = golden("receipt-no-date").recorded;
     await chat.photo();
     const [cardA] = cards();
-    await chat.tap(cardA, "Fix date");
+    await chat.oldButton(cardA, "Fix date");
 
     gemini.extract = golden("text-with-note").recorded;
     await chat.text("14 lunch at Sandwich Shop");
@@ -261,7 +263,7 @@ describe("Fix date and Edit inside a purchase topic", () => {
     gemini.extract = golden("text-with-note").recorded;
     await chat.text("14 lunch at Sandwich Shop");
     const [card] = cards();
-    await chat.tap(card, "Fix date");
+    await chat.oldButton(card, "Fix date");
     const renames = chat.calls("editForumTopic").length;
 
     await chat.tap(chat.last(), "Keep as is");
@@ -694,7 +696,7 @@ describe("command and no-purchase topics are deleted when done", () => {
     gemini.extract = golden("receipt-no-date").recorded;
     await chat.photo();
     const [card] = cards();
-    await chat.tap(card, "Fix date");
+    await chat.oldButton(card, "Fix date");
     await chat.inTopic(card.thread!).text("2026-10-30");
 
     await ledger.ageUtilityTopics(3600);
