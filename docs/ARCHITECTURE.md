@@ -38,7 +38,7 @@ flowchart TD
     EX -->|"lines with buckets"| LM
     LM -->|"2 · validate + persist pending"| RAW
     LM -->|"archive media on persist"| S3
-    LM -->|"3 · preview: Confirm / Discard / Fix date / Edit"| TG
+    LM -->|"3 · card: Confirm / Discard (+ Edit / Fix date outside a topic)"| TG
     RAW ==>|"human presses Confirm"| TX
     TX -->|"nightly GitHub Action"| STG
     STG --> MRT
@@ -215,7 +215,9 @@ dbt models and the agent read it, so numbers agree everywhere.
   DATA_MODEL.md. Line amounts (tax allocated proportionally) must sum to the
   header; that check is **code** (integer cents), not another model.
 - The bot replies with the full proposed ledger row plus check results.
-  Confirm / Discard / Fix date / Edit appear when checks pass. Text and
+  Confirm / Discard / Fix date / Edit appear when checks pass; in a purchase's
+  own topic only Confirm and Discard, and a ✏️ line; corrections are written in
+  the topic. Text and
   voice with no date default to today and warn. Photos with no
   printed/caption date persist without Confirm. Edit sets
   `awaiting_edit`; the next text, or a voice note (transcribed first), patches the stored JSON. A message with

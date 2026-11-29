@@ -146,7 +146,7 @@ describe("tags for one line or the whole message", () => {
     await chat.text("/pending");
     // /pending moved the card into a topic of its own, so the correction is typed there.
     const [card] = chat.replies().slice(-2);
-    await chat.tap(card, "Edit");
+    await chat.oldButton(card, "Edit");
     gemini.patch = withLineTags(receipt(), { Bananas: ["Partner"] });
     await chat.inTopic(card.thread!).text("the bananas were for Partner");
 

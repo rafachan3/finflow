@@ -831,6 +831,17 @@ export const chat = {
     return chat.press(reply, button.callback_data, from);
   },
   /**
+   * Edit or Fix date pressed on a card sent before cards in their own topic lost
+   * those buttons: the data is `e:<id>` or `f:<id>`, the id read from its Discard button.
+   */
+  oldButton(reply: Reply, label: "Edit" | "Fix date") {
+    const shown = telegram.shown.get(reply.messageId ?? -1);
+    if (!shown) throw new Error(`not a message the bot sent: ${reply.text.split("\n")[0]}`);
+    const discard = shown.keyboard.flat().find((b) => b.callback_data?.startsWith("d:"));
+    if (!discard?.callback_data) throw new Error(`no Discard button on: ${shown.text.split("\n")[0]}`);
+    return chat.press(reply, `${label === "Edit" ? "e" : "f"}:${discard.callback_data.slice(2)}`);
+  },
+  /**
    * A button with this callback data pressed on the message as it shows now:
    * a button an older screen of it drew, or data a client made up.
    */

@@ -241,7 +241,7 @@ describe("correcting an unsaved card by writing in its topic", () => {
     const mark = (await extractions())[0].correction_update_id;
     expect(mark).toBeGreaterThan(0);
 
-    await chat.tap(chat.current(card), "Edit");
+    await chat.oldButton(chat.current(card), "Edit");
     await chat.inTopic(card.thread!).text("it was 14.50");
     expect((await extractions())[0].correction_update_id).toBe(mark);
 
@@ -432,5 +432,73 @@ describe("correcting an unsaved card by writing in its topic", () => {
 
     expect(chat.current(cardB).text.split("\n").slice(0, 2)).toEqual(LUNCH_1450);
     expect((await ledger.ingestions())[0].status).toBe("awaiting_date");
+  });
+});
+
+describe("a card in its own topic shows only Confirm and Discard", () => {
+  const lastLine = (r: Reply) => r.text.split("\n").at(-1);
+
+  it("a card in its own topic has only Confirm and Discard, and says to write there", async () => {
+    const card = await lunchCard();
+
+    expect(labels(card)).toEqual(["Confirm", "Discard"]);
+    expect(lastLine(card)).toBe("✏️ Write here to change anything");
+    expect(card.buttons.map((b) => b.style)).toEqual(["success", "danger"]);
+  });
+
+  it("a card with no date in its own topic has only Discard and asks for the date there, and a date written there brings Confirm", async () => {
+    gemini.extract = golden("receipt-no-date").recorded;
+    await chat.photo();
+    const card = chat.last();
+    expect(labels(card)).toEqual(["Discard"]);
+    expect(lastLine(card)).toBe("✏️ Write the date here to fix it");
+    const n = gemini.calls.length;
+
+    await chat.inTopic(card.thread!).text("2026-10-20");
+
+    expect(labels(chat.current(card))).toEqual(["Confirm", "Discard"]);
+    expect(lastLine(chat.current(card))).toBe("✏️ Write here to change anything");
+    expect(gemini.calls).toHaveLength(n);
+  });
+
+  it("a card whose own topic was refused keeps Edit and Fix date", async () => {
+    gemini.extract = golden("two-stores").recorded;
+    chat.refuseNextTopicCreates(1);
+    await chat.text("3 at Dollar Corner and 5 at Acme Mart Pharmacy");
+    takeTelegramRejections();
+    const [first, second] = chat.replies().filter((r) => r.rich);
+
+    expect(labels(first)).toEqual(["Confirm", "Discard"]);
+    expect(labels(second)).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
+    expect(second.text).not.toContain("✏️");
+  });
+
+  it("an old card's Edit and Fix date in its topic still work as before", async () => {
+    const card = await lunchCard();
+    const thread = card.thread!;
+
+    await chat.oldButton(card, "Fix date");
+    expect(chat.acks().at(-1)).toBe("Send the date.");
+    const prompt = lastIn(thread);
+    expect(prompt.text).toBe("Send the date as YYYY-MM-DD, Aug 10, or yesterday.");
+    expect(labels(prompt)).toEqual(["Keep as is", "Discard"]);
+
+    await chat.inTopic(thread).text("2026-10-20");
+    const dated = lastIn(thread);
+    expect(dated.text.split("\n")[1]).toContain(` · ${shownDate("2026-10-20")} · `);
+    expect(labels(dated)).toEqual(["Confirm", "Discard"]);
+
+    await chat.oldButton(dated, "Edit");
+    expect(chat.acks().at(-1)).toBe("Send the correction.");
+    gemini.patch = golden("edit-amount").recorded;
+    await chat.inTopic(thread).text("it was 14.50");
+    const fixed = lastIn(thread);
+    expect(fixed.text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
+    expect(labels(fixed)).toEqual(["Confirm", "Discard"]);
+
+    await chat.oldButton(fixed, "Fix date");
+    await chat.tap(lastIn(thread), "Keep as is");
+    expect(lastIn(thread).text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
+    expect(labels(lastIn(thread))).toEqual(["Confirm", "Discard"]);
   });
 });

@@ -47,6 +47,11 @@ function itemRow(item: Extraction["items"][number]): string {
   return `<tr><td>${name}</td><td>${esc(item.amount)}</td><td>${category}</td><td>${esc(item.bucket)}</td></tr>`;
 }
 
+/** The card's last line in a purchase's own topic: writing there changes anything, so the card has no Edit button. */
+export const WRITE_HERE = "✏️ Write here to change anything";
+/** The same line on a card that cannot be confirmed for want of a date. */
+export const WRITE_DATE = "✏️ Write the date here to fix it";
+
 /** A purchase as the rich card's HTML (Telegram's h3/p/b/i/br/table set). It does not truncate: a card Telegram refuses falls back to the plain one. */
 export function formatCard(
   e: Extraction,
@@ -55,6 +60,7 @@ export function formatCard(
   position?: { index: number; count: number },
   hint?: string,
   series?: { name: string; note: string | null },
+  write?: string,
 ): string {
   const out = [`<h3>${esc(topicName(e) + positionLabel(position))}</h3>`, detailsLine(e, today, series)];
   if (e.merchant && e.description !== e.merchant) out.push(`<p>${esc(e.description)}</p>`);
@@ -77,5 +83,6 @@ export function formatCard(
   const lighter = lighterModelNotice(e);
   if (lighter) out.push(`<p>${esc(lighter)}</p>`);
   for (const err of checks.errors) out.push(`<p>${esc(`✗ ${err}`)}</p>`);
+  if (write) out.push(`<p>${esc(write)}</p>`);
   return out.join("");
 }

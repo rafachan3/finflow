@@ -55,6 +55,19 @@ describe("reviewKeyboard", () => {
     });
   });
 
+  it("a card in its own topic has only a green Confirm and a red Discard", () => {
+    const confirm = { text: "Confirm", callback_data: `c:${id}`, style: "success" };
+    const discard = { text: "Discard", callback_data: `d:${id}`, style: "danger" };
+    expect(reviewKeyboard(id, { inTopic: true })).toEqual({ inline_keyboard: [[confirm, discard]] });
+    expect(reviewKeyboard(id, { inTopic: true, confirm: false })).toEqual({ inline_keyboard: [[discard]] });
+    expect(reviewKeyboard(id, { inTopic: true, series: { id: 7, name: "Internet bill" } })).toEqual({
+      inline_keyboard: [
+        [{ ...confirm, callback_data: `cr:${id}:7` }, discard],
+        [{ text: "↻ Internet bill ✓", callback_data: `rt:${id}:7` }],
+      ],
+    });
+  });
+
   it("omits Edit when edit is false", () => {
     expect(reviewKeyboard(id, { confirm: false, edit: false })).toEqual({
       inline_keyboard: [

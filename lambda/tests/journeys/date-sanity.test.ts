@@ -44,7 +44,7 @@ describe("date sanity warning", () => {
     const [resent, list] = chat.replies().slice(before);
     expect(list.text).toBe("Open purchases:\n• Sandwich Shop · $14.00");
     expect(dateWarnings(resent.text)).toEqual([YEAR_AGO]);
-    expect(labels(resent)).toEqual(REVIEW);
+    expect(labels(resent)).toEqual(["Confirm", "Discard"]);
   });
 
   it("a date in the future warns, and tomorrow does not", async () => {

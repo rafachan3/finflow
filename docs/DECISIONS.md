@@ -4171,3 +4171,27 @@ replying to its card, used to start a new purchase. Now it corrects the open one
   names the purchase; Telegram points a plain topic message at the topic's
   creation notice), and a second Gemini request shape (the Edit patch already
   does this).
+
+## 2026-11-29: A card in its purchase's topic has only Confirm and Discard (owner ruling)
+
+- **Every change is written in the topic, the date included.** A text or voice
+  note corrects the card in place (the patch), and a date alone sets the date
+  in code. So a card in its own topic loses Edit and Fix date: its buttons are
+  Confirm and Discard.
+- **The card's last line says so:** `✏️ Write here to change anything`, or
+  `✏️ Write the date here to fix it` on a card with no date, which shows only
+  Discard until the date is written. It is the last block, after the `✗` lines.
+- **A card outside its own topic keeps the full keyboard:** the main view, a
+  card from before topics, a card sharing another purchase's topic, and a card
+  whose topic lookup failed (it fails safe).
+- **The old callbacks are kept.** `e:`, `f:` and `k:` are unchanged, so the
+  Edit and Fix date buttons on cards already in the chat keep working, and an
+  answer to either wait still comes before the correction branch.
+- **No date picker.** Telegram has no native calendar, and a grid of buttons
+  costs more taps than typing the date (owner ruling).
+- **The series toggle row (`↻ <series> ✓`) stays on a topic card** that
+  proposes a series (interpretation). It belongs to Confirm (link or not), not
+  to correcting. If the ruling means two buttons and nothing else, drop the
+  row; Confirm then always links the proposed series.
+- **Ruled out:** an Edit button that opens the reply box (`ForceReply`). It is
+  not needed once writing in the topic is the way.

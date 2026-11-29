@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatCard } from "../src/card.js";
+import { formatCard, WRITE_HERE } from "../src/card.js";
 import type { CheckResult, Extraction } from "../src/extraction.js";
 
 const TODAY = "2026-11-27";
@@ -104,6 +104,14 @@ describe("formatCard", () => {
       "</table><p>! Possible duplicate</p><p>💡 Try this.</p><p>! read by a lighter model while Gemini was busy — check categories and buckets</p><p>✗ date is missing</p>",
     )).toBe(true);
     expect(out).not.toContain("✓");
+  });
+
+  it("ends with the line that says to write in the topic, escaped", () => {
+    expect(formatCard(acme, ok, TODAY, undefined, undefined, undefined, WRITE_HERE).endsWith(
+      "<p>✓ 6.99 + 89.99 = 96.98 · ✓ categories · ✓ buckets</p><p>✏️ Write here to change anything</p>",
+    )).toBe(true);
+    expect(formatCard(acme, ok, TODAY, undefined, undefined, undefined, "a < b & c")).toMatch(/<p>a &lt; b &amp; c<\/p>$/);
+    expect(formatCard(acme, ok, TODAY).endsWith("✓ buckets</p>")).toBe(true);
   });
 
   it("shows the year only for another year, says no date when the date is missing, and labels one of several cards", () => {
