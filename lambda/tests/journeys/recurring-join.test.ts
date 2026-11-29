@@ -74,7 +74,8 @@ async function addScreenFor(label: string): Promise<Reply> {
   return menu;
 }
 
-const recurringLine = (text: string) => text.split("\n").filter((l) => l.includes("Recurring:"));
+/** The details line's recurring state: its last part. */
+const recurringLine = (text: string) => [text.split("\n")[1].split(" · ").at(-1)];
 
 describe("adding a payment to a series it already belongs to", () => {
   it("a payment worded unlike its series is added from the add screen, and the next one like it is proposed on the card", async () => {
@@ -97,7 +98,7 @@ describe("adding a payment to a series it already belongs to", () => {
 
     // Its wording now belongs to the series, so the next one is proposed by name.
     const next = await card(event("0.41", "2026-10-03", "Nimbus web services"), "nimbus web services 0.41 on Oct 3");
-    expect(recurringLine(next.text)).toEqual(["Funded by: self · Recurring: Cloud hosting bill"]);
+    expect(recurringLine(next.text)).toEqual(["recurring: Cloud hosting bill"]);
     await chat.tap(next, "Confirm");
     expect((await ledger.links())["Nimbus web services 2026-10-03"]).toEqual({ series: "Cloud hosting bill", flagged: true });
   });
@@ -105,7 +106,7 @@ describe("adding a payment to a series it already belongs to", () => {
   it("before it is added, the card proposes no series for it", async () => {
     await hostingBill();
     const shown = await card(event("0.39", "2026-09-03", "Nimbus web services"), "nimbus web services 0.39 on Sep 3");
-    expect(recurringLine(shown.text)).toEqual(["Funded by: self · Recurring: not tracked yet"]);
+    expect(recurringLine(shown.text)).toEqual(["recurring: not tracked yet"]);
   });
 
   it("a double tap on Add to links the payment once and keeps the first tap's screen", async () => {
@@ -212,7 +213,7 @@ describe("adding a payment to a series it already belongs to", () => {
       { events: [{ ...event("4.99", "2026-10-31", "Headphones").events[0], merchant: "Example Online", is_recurring: false }] },
       "headphones 4.99 from example online",
     );
-    expect(recurringLine(headphones.text)).toEqual(["Funded by: self · Recurring: no"]);
+    expect(recurringLine(headphones.text)).toEqual(["not recurring"]);
   });
 
   it("the add screen shows the best 4 series and All N series lists every one", async () => {

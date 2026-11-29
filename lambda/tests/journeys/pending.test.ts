@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { golden } from "../golden/golden.js";
-import { chat, gemini, labels, ledger, takeTelegramRejections, useJourneys } from "./harness.js";
+import { chat, gemini, labels, ledger, shownDate, takeTelegramRejections, useJourneys } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
   const { journeyConfig } = await import("./harness.js");
@@ -49,12 +49,13 @@ describe("/pending", () => {
 
   it("a card that never arrived comes back with /pending and can be confirmed", async () => {
     chat.topicMode(true);
-    chat.failNextSends(1);
+    // The rich card and its plain fallback are both refused.
+    chat.failNextSends(2);
     expect((await twoCards()).filter((r) => r.buttons.length > 0)).toHaveLength(1);
     const t1 = chat.lastTopic();
 
     const resent = await send("/pending");
-    expect(resent.map((r) => header(r.text))).toEqual([expect.stringMatching(/ · CAD 3\.00$/), "Open purchases:"]);
+    expect(resent.map((r) => header(r.text))).toEqual(["Dollar Corner · $3.00", "Open purchases:"]);
     expect(resent[0].thread).toBe(t1);
     expect(labels(resent[0])).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
     expect(resent[1].text).toContain("Dollar Corner · $3.00");
@@ -89,7 +90,8 @@ describe("/pending", () => {
     gemini.extract = golden("text-with-note").recorded;
     await chat.text("14 lunch at Sandwich Shop on Oct 25");
     chat.topicMode(true);
-    chat.failNextSends(1);
+    // The rich card and its plain fallback are both refused.
+    chat.failNextSends(2);
 
     expect((await send("/pending")).map((r) => header(r.text))).toEqual(["Open purchases:"]);
     const [card] = await send("/pending");
@@ -121,7 +123,7 @@ describe("/pending", () => {
     expect((await ledger.ingestions()).map((r) => r.status)).toEqual(["pending", "awaiting_edit"]);
 
     await chat.tap(prompt, "Keep as is");
-    expect([header(chat.last().text), chat.last().thread]).toEqual([expect.stringMatching(/ · CAD 5\.00$/), prompt.thread]);
+    expect([header(chat.last().text), chat.last().thread]).toEqual(["Acme Mart Pharmacy · $5.00", prompt.thread]);
   });
 
   it("/pending sends a card to the main view when its topic is refused, and still links the next", async () => {
@@ -131,7 +133,7 @@ describe("/pending", () => {
 
     const [first, second, list] = await send("/pending");
     expect(takeTelegramRejections()).toEqual(["createForumTopic: refused"]);
-    expect([first.thread, header(first.text)]).toEqual([undefined, expect.stringMatching(/ · CAD 3\.00$/)]);
+    expect([first.thread, header(first.text)]).toEqual([undefined, "Dollar Corner · $3.00"]);
     expect(chat.topicName(second.thread!)).toBe("Acme Mart Pharmacy · $5.00");
     expect(list.html).toBe(
       [
@@ -155,7 +157,8 @@ describe("/pending", () => {
     expect((await ledger.ingestions()).map((r) => r.status)).toEqual(["awaiting_date", "pending"]);
 
     await chat.inTopic(t1).text("2026-10-01");
-    expect(header(chat.last().text)).toBe("Expense · 2026-10-01 · CAD 3.00");
+    expect(header(chat.last().text)).toBe("Dollar Corner · $3.00");
+    expect(chat.last().text.split("\n")[1]).toMatch(new RegExp(`^Expense · ${shownDate("2026-10-01")} · `));
     expect(chat.last().thread).toBe(t1);
     expect(gemini.calls).toHaveLength(1);
   });

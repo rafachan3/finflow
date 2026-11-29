@@ -19,6 +19,7 @@ import {
   sendMessage,
   sendRichMessage,
   setMessageReaction,
+  TelegramError,
   voiceFileId,
   waitingKeyboard,
 } from "../src/telegram.js";
@@ -401,6 +402,16 @@ describe("message edits", () => {
 
   it("escapes &, < and > for an HTML message", () => {
     expect(esc("Tom & Jerry <3 > 2")).toBe("Tom &amp; Jerry &lt;3 &gt; 2");
+  });
+
+  it("a refused call carries Telegram's status: the HTTP status, or ok=false's error_code", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 502, text: async () => "Bad Gateway" }));
+    const gateway = await sendRichMessage("tok", 1, "<p>x</p>").catch((e: unknown) => e);
+    expect(gateway).toBeInstanceOf(TelegramError);
+    expect((gateway as TelegramError).status).toBe(502);
+
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ok: false, error_code: 403, description: "Forbidden" }) }));
+    expect(((await sendMessage("tok", 1, "x").catch((e: unknown) => e)) as TelegramError).status).toBe(403);
   });
 
   it("still throws any other refused edit", async () => {

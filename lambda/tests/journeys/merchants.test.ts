@@ -238,7 +238,7 @@ describe("a merchant is its whole name or one whole alias", () => {
     await chat.text("3 at Dollar Corner and 5 at Acme Mart Pharmacy");
 
     const pharmacy = chat.replies()[1];
-    expect(pharmacy.text).toContain("Merchant: Acme Mart Pharmacy");
+    expect(pharmacy.text).toMatch(/^Acme Mart Pharmacy · \$/);
     expect(pharmacy.text).toContain('merchant "Acme Mart Pharmacy" is not in lookup; will save without merchant');
     await chat.tap(pharmacy, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "5.00", merchant: null }]);
@@ -249,7 +249,7 @@ describe("a merchant is its whole name or one whole alias", () => {
     await chat.text("groceries at Acme Mart Wholesale 40, and got paid 200 salary");
 
     const groceries = chat.replies()[0];
-    expect(groceries.text).toContain("Merchant: Acme Mart");
+    expect(groceries.text).toMatch(/^Acme Mart · \$/);
     expect(groceries.text).not.toContain("not in lookup");
     await chat.tap(groceries, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "40.00", merchant: "Acme Mart" }]);

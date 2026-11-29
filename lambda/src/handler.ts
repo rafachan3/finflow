@@ -77,6 +77,7 @@ import {
   type Keyboard,
   type MentionTap,
 } from "./mentions.js";
+import { formatCard } from "./card.js";
 import { cardSeries, type CardSeries } from "./recurring-card.js";
 import { handleDigestTap, parseDigestTap } from "./recurring-digest.js";
 import { handleRecurringTap, answerPrompt, parseRecurringTap, savedKeyboard, sendRecurringList } from "./recurring-menu.js";
@@ -95,7 +96,9 @@ import {
   reviewKeyboard,
   savedCardKeyboard,
   sendMessage,
+  sendRichMessage,
   setMessageReaction,
+  TelegramError,
   topicThread,
   toggleCardSeries,
   topicLink,
@@ -481,9 +484,10 @@ async function handleAwaitingVoiceEdit(
 }
 
 /**
- * A saved row's card: the preview, any implausible-date or likely-duplicate
- * warning, any merchant hint, and the buttons its checks allow. Sent in
- * `thread` when given; the row records the card's message id.
+ * A saved row's card: the rich card (the plain preview if Telegram refuses
+ * it), any implausible-date or likely-duplicate warning, any merchant hint,
+ * and the buttons its checks allow. Sent in `thread` when given; the row
+ * records the card's message id.
  */
 async function sendCard(
   botToken: string,
@@ -527,13 +531,28 @@ async function sendCard(
   }
   // A warning or hint only adds a line; Confirm still follows the checks alone.
   const shown = { ...checks, warnings: [...checks.warnings, ...dates, ...duplicates] };
-  const messageId = await sendMessage(
-    botToken,
-    chatId,
-    formatPreview(extraction, shown, opts.position, hint, series ?? undefined),
-    reviewKeyboard(ingestionId, { confirm, series: series ?? undefined }),
-    { thread: opts.thread },
-  );
+  const keyboard = reviewKeyboard(ingestionId, { confirm, series: series ?? undefined });
+  let messageId: number | undefined;
+  try {
+    messageId = await sendRichMessage(
+      botToken,
+      chatId,
+      formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined),
+      keyboard,
+      { thread: opts.thread },
+    );
+  } catch (err) {
+    // Only a 4xx refusal falls back: no answer or a 5xx may still have delivered it, and a resend would show two cards.
+    if (!(err instanceof TelegramError && err.status !== undefined && err.status >= 400 && err.status < 500)) throw err;
+    console.error("rich card refused", err);
+    messageId = await sendMessage(
+      botToken,
+      chatId,
+      formatPreview(extraction, shown, opts.position, hint, series ?? undefined),
+      keyboard,
+      { thread: opts.thread },
+    );
+  }
   if (messageId === undefined) return;
   try {
     await setIngestionCardMessage(ingestionId, messageId);

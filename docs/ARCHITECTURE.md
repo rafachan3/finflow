@@ -91,7 +91,9 @@ dbt models and the agent read it, so numbers agree everywhere.
   and makes Confirm link to it, with the same fail-open rule. Confirm
   re-reads that series inside its transaction and saves the payment
   unlinked when the series is gone or no longer fits, so a link never
-  fails Confirm. Photos and voice
+  fails Confirm. The card is a rich message (`sendRichMessage`, an HTML
+  table): if Telegram refuses it with a 4xx, the plain-text card goes
+  instead; if Telegram does not answer or answers a 5xx, nothing is resent. Photos and voice
   download media first; S3 archive happens only on persist (UUID, then
   PutObject, then INSERT). All state lives in Postgres, so it stays
   stateless. Slash commands (`src/commands.ts` is the table) skip

@@ -66,15 +66,17 @@ async function card(extract: unknown, text = "internet bill 64.99 on Oct 15"): P
   return chat.last();
 }
 
+/** The details line's recurring state (its last part), then any `↻` series note. */
 function recurringLines(text: string): string[] {
-  return text.split("\n").filter((l) => l.includes("Recurring:") || l.startsWith("↻"));
+  const [, details, ...rest] = text.split("\n");
+  return [details.split(" · ").at(-1)!, ...rest.filter((l) => l.startsWith("↻"))];
 }
 
 describe("the card proposes the series a payment matches", () => {
   it("a payment matching a series is linked on Confirm", async () => {
     await internetBill();
     const shown = await card(billEvent());
-    expect(recurringLines(shown.text)).toEqual(["Funded by: self · Recurring: Internet bill"]);
+    expect(recurringLines(shown.text)).toEqual(["recurring: Internet bill"]);
     expect(labels(shown)).toEqual([...REVIEW, "↻ Internet bill ✓"]);
 
     await chat.tap(shown, "Confirm");
@@ -85,6 +87,7 @@ describe("the card proposes the series a payment matches", () => {
   it("toggling the series off saves it unlinked and it is not offered again", async () => {
     await internetBill();
     const shown = await card(billEvent());
+    expect(shown.rich).toBe(true);
     await chat.tap(shown, "↻ Internet bill ✓");
     expect(labels(chat.current(shown))).toEqual([...REVIEW, "↻ not Internet bill"]);
     await chat.tap(shown, "↻ not Internet bill");
@@ -105,7 +108,7 @@ describe("the card proposes the series a payment matches", () => {
     await internetBill();
     const shown = await card(billEvent("80.00"), "internet bill 80 on Oct 15");
     expect(recurringLines(shown.text)).toEqual([
-      "Funded by: self · Recurring: Internet bill",
+      "recurring: Internet bill",
       "↻ Internet bill · usually 64.99; this is 80.00 (+15.01)",
     ]);
     expect(labels(shown)).toEqual([...REVIEW, "↻ Internet bill ✓"]);
@@ -116,7 +119,7 @@ describe("the card proposes the series a payment matches", () => {
   it("a payment matching no series proposes none and is saved as not recurring", async () => {
     await internetBill();
     const lunch = await card(golden("text-with-note").recorded, "14 lunch at Sandwich Shop on Oct 25");
-    expect(recurringLines(lunch.text)).toEqual(["Funded by: self · Recurring: no"]);
+    expect(recurringLines(lunch.text)).toEqual(["not recurring"]);
     expect(labels(lunch)).toEqual(REVIEW);
 
     // Gemini calls it recurring, but no series is like it.
@@ -126,7 +129,7 @@ describe("the card proposes the series a payment matches", () => {
       ] }] },
       "gym 25 on Oct 15",
     );
-    expect(recurringLines(gym.text)).toEqual(["Funded by: self · Recurring: not tracked yet"]);
+    expect(recurringLines(gym.text)).toEqual(["recurring: not tracked yet"]);
     expect(labels(gym)).toEqual(REVIEW);
     await chat.tap(gym, "Confirm");
     expect((await ledger.links())["Gym membership 2026-10-15"]).toEqual({ series: null, flagged: false });
@@ -141,7 +144,7 @@ describe("the card proposes the series a payment matches", () => {
     );
     const [pay] = (golden("expense-and-income").recorded as { events: object[] }).events.slice(1);
     const shown = await card({ events: [{ ...pay, amount: "2000.00", date: "2026-10-23" }] }, "got paid 2000 on Oct 23");
-    expect(recurringLines(shown.text)).toEqual(["Recurring: Salary"]);
+    expect(recurringLines(shown.text)).toEqual(["recurring: Salary"]);
     expect(labels(shown)).toEqual([...REVIEW, "↻ Salary ✓"]);
     await chat.tap(shown, "Confirm");
     expect((await ledger.links())["Salary 2026-10-23"]).toEqual({ series: "Salary", flagged: true });
@@ -156,7 +159,7 @@ describe("the card proposes the series a payment matches", () => {
     );
     const [deposit] = (golden("transfer-withdrawal").recorded as { events: object[] }).events;
     const shown = await card({ events: [deposit] }, "moved 50 to my emergency fund on Oct 26");
-    expect(recurringLines(shown.text)).toEqual(["Recurring: Savings"]);
+    expect(recurringLines(shown.text)).toEqual(["recurring: Savings"]);
     await chat.tap(shown, "Confirm");
     expect((await ledger.links())["Transfer to emergency fund 2026-10-26"]).toEqual({ series: "Savings", flagged: true });
   });
@@ -231,7 +234,7 @@ describe("Confirm on a card with a series", () => {
     gemini.patch = { ...gym, items: [{ ...gym.items[0], category: "Health and wellness", subcategory: "Fitness" }] };
     await chat.text("it was the gym, 25");
     const fixed = chat.last();
-    expect(recurringLines(fixed.text)).toEqual(["Funded by: self · Recurring: not tracked yet"]);
+    expect(recurringLines(fixed.text)).toEqual(["recurring: not tracked yet"]);
 
     // The old card has no Confirm left to tap, and nothing was written.
     expect(() => chat.tap(shown, "Confirm")).toThrow(/no "Confirm" button/);

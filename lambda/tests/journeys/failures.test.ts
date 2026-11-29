@@ -96,7 +96,8 @@ describe("when something goes wrong", () => {
 
   it("a card that fails to send after saving does not stop the next card or blame the message", async () => {
     gemini.extract = golden("two-stores").recorded;
-    chat.failNextSends(1);
+    // The rich card and its plain fallback are both refused.
+    chat.failNextSends(2);
     await chat.text("3 at Dollar Corner and 5 at Acme Mart Pharmacy");
 
     const received = chat.replies();

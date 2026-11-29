@@ -42,6 +42,7 @@ type Shown = { text: string; keyboard: Button[][]; thread?: number; rich?: true;
 const telegram = {
   sent: [] as Sent[],
   failSends: 0,
+  failStatus: 400,
   /** Sends that get no answer at all, as on a timeout or a reset connection. */
   dropSends: 0,
   files: {} as Record<string, string>,
@@ -326,7 +327,9 @@ const server = setupServer(
     if (failed) telegram.failSends--;
     if (failed) {
       telegram.sent.push({ method, body, failed });
-      return HttpResponse.json({ ok: false, description: "Bad Gateway" }, { status: 502 });
+      const status = telegram.failStatus;
+      const description = status < 500 ? "Bad Request: refused" : "Bad Gateway";
+      return HttpResponse.json({ ok: false, error_code: status, description }, { status });
     }
     if (SENDS.has(method)) {
       const messageId = telegram.nextMessageId++;
@@ -502,6 +505,7 @@ export function useJourneys(): void {
     telegram.rejected = [];
     telegram.sent = [];
     telegram.failSends = 0;
+    telegram.failStatus = 400;
     telegram.dropSends = 0;
     telegram.files = {};
     telegram.shown = new Map();
@@ -761,6 +765,10 @@ export const chat = {
   calls(method: string): Record<string, unknown>[] {
     return telegram.sent.filter((s) => s.method === method && !s.failed).map((s) => s.body);
   },
+  /** How many calls to this method the bot made, refused or dropped ones included. */
+  attempts(method: string): number {
+    return telegram.sent.filter((s) => s.method === method).length;
+  },
   /** Every accepted call the bot made, of any method, in order. */
   history(): { method: string; body: Record<string, unknown> }[] {
     return telegram.sent.filter((s) => !s.failed).map(({ method, body }) => ({ method, body }));
@@ -830,8 +838,10 @@ export const chat = {
   withSecret(secret: string, text: string) {
     return deliver(message({ text }), secret);
   },
-  failNextSends(n: number) {
+  /** The next n sends are answered with this HTTP error: a 4xx refusal by default, or a 5xx gateway error. */
+  failNextSends(n: number, status = 400) {
     telegram.failSends = n;
+    telegram.failStatus = status;
   },
   /** The next n sends get no answer (the connection drops). */
   dropNextSends(n: number) {

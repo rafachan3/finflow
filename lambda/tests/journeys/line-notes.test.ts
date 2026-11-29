@@ -23,18 +23,22 @@ function withNotes(notes: string | null, lines: Record<string, string>): Event {
   return { ...event, notes, items: event.items.map((l) => ({ ...l, note: lines[l.description] ?? null })) };
 }
 
-const noteLines = (card: string) => card.split("\n").filter((l) => l.trim().startsWith("Note:"));
+/** The card's notes: the purchase's `📝` line, and `<item> / 📝 <note>` for each item row that has one. */
+function noteLines(card: string): string[] {
+  return card.split("\n").flatMap((l) => {
+    if (l.startsWith("📝")) return [l];
+    const [name, ...under] = l.split(" | ")[0].split(" / ");
+    return under.filter((p) => p.startsWith("📝 ")).map((p) => `${name} / ${p}`);
+  });
+}
 
 describe("a note about one line or the whole purchase", () => {
   it("a receipt caption with a reason about one item saves it on that line only, and the purchase's reason on the transaction", async () => {
     gemini.extract = golden("receipt-line-tag").recorded;
     await chat.photo(CAPTION);
 
-    const card = chat.last().text.split("\n");
-    expect(card[2]).toBe("Note: we left before sunrise");
-    const bananas = card.indexOf("• Bananas — 1.95");
-    expect(card.slice(bananas + 1, bananas + 5)).toContain("  Note: she skipped breakfast");
-    expect(noteLines(chat.last().text)).toEqual(["Note: we left before sunrise", "  Note: she skipped breakfast"]);
+    expect(chat.last().text.split("\n")[3]).toBe("📝 we left before sunrise");
+    expect(noteLines(chat.last().text)).toEqual(["📝 we left before sunrise", "Bananas / 📝 she skipped breakfast"]);
 
     await chat.tap(chat.last(), "Confirm");
     expect(await ledger.lineNotes()).toEqual([
@@ -54,7 +58,7 @@ describe("a note about one line or the whole purchase", () => {
     gemini.extract = { events: [copied] };
     await chat.photo("road trip snacks, we left before sunrise");
 
-    expect(noteLines(chat.last().text)).toEqual(["Note: we left before sunrise"]);
+    expect(noteLines(chat.last().text)).toEqual(["📝 we left before sunrise"]);
     await chat.tap(chat.last(), "Confirm");
     expect((await ledger.lineNotes()).map((l) => l.note)).toEqual([null, null, null]);
     expect((await ledger.transactions()).map((t) => t.notes)).toEqual(["we left before sunrise"]);
@@ -64,7 +68,7 @@ describe("a note about one line or the whole purchase", () => {
     const [transfer] = (golden("transfer-withdrawal").recorded as { events: object[] }).events;
     gemini.extract = { events: [{ ...transfer, notes: "saving for the trip" }] };
     await chat.text("moved 50 to my emergency fund on Oct 26, saving for the trip");
-    expect(noteLines(chat.last().text)).toEqual(["Note: saving for the trip"]);
+    expect(noteLines(chat.last().text)).toEqual(["📝 saving for the trip"]);
     await chat.tap(chat.last(), "Confirm");
 
     expect((await ledger.transactions()).map((t) => t.notes)).toEqual(["saving for the trip"]);
@@ -80,7 +84,7 @@ describe("a note about one line or the whole purchase", () => {
 
     const sent = JSON.parse(gemini.lastUserText[0]) as { items: Line[] };
     expect(sent.items.map((i) => i.note)).toEqual([null, "she skipped breakfast", null]);
-    expect(noteLines(chat.last().text)).toEqual(["Note: we left before sunrise and she skipped breakfast"]);
+    expect(noteLines(chat.last().text)).toEqual(["📝 we left before sunrise and she skipped breakfast"]);
 
     await chat.tap(chat.last(), "Confirm");
     expect((await ledger.lineNotes()).map((l) => l.note)).toEqual([null, null, null]);
@@ -96,10 +100,7 @@ describe("a note about one line or the whole purchase", () => {
     gemini.patch = withNotes(null, { Bananas: "she skipped breakfast" });
     await chat.text("skipping breakfast was only about the bananas");
 
-    const card = chat.last().text.split("\n");
-    const bananas = card.indexOf("• Bananas — 1.95");
-    expect(card.slice(bananas + 1, bananas + 5)).toContain("  Note: she skipped breakfast");
-    expect(noteLines(chat.last().text)).toEqual(["  Note: she skipped breakfast"]);
+    expect(noteLines(chat.last().text)).toEqual(["Bananas / 📝 she skipped breakfast"]);
 
     await chat.tap(chat.last(), "Confirm");
     expect((await ledger.lineNotes()).find((l) => l.description === "Bananas")?.note).toBe("she skipped breakfast");
@@ -117,7 +118,7 @@ describe("a note about one line or the whole purchase", () => {
 
     await chat.text("/pending");
     const [card] = chat.replies().slice(-2);
-    expect(noteLines(card.text)).toEqual(["Note: we left before sunrise"]);
+    expect(noteLines(card.text)).toEqual(["📝 we left before sunrise"]);
     await chat.tap(card, "Confirm");
     expect((await ledger.lineNotes()).map((l) => l.note)).toEqual([null, null, null]);
   });

@@ -38,11 +38,15 @@ vi.mock("../src/gemini.js", () => ({
 vi.mock("../src/telegram.js", async (importActual) => ({
   topicThread: (await importActual<typeof import("../src/telegram.js")>()).topicThread,
   savedCardKeyboard: (await importActual<typeof import("../src/telegram.js")>()).savedCardKeyboard,
+  // card.ts escapes with esc from this module, and sendCard falls back on a real TelegramError.
+  esc: (await importActual<typeof import("../src/telegram.js")>()).esc,
+  TelegramError: (await importActual<typeof import("../src/telegram.js")>()).TelegramError,
   editForumTopic: vi.fn(),
   answerCallbackQuery: vi.fn(),
   reviewKeyboard: vi.fn((id: string) => ({ confirm: id })),
   waitingKeyboard: vi.fn((id: string) => ({ waiting: id })),
   sendMessage: vi.fn(),
+  sendRichMessage: vi.fn(),
   editMessageReplyMarkup: vi.fn(),
   editMessageText: vi.fn(),
   setMessageReaction: vi.fn(),
@@ -88,6 +92,7 @@ import {
   editMessageReplyMarkup,
   reviewKeyboard,
   sendMessage,
+  sendRichMessage,
   voiceFileId,
   waitingKeyboard,
 } from "../src/telegram.js";
@@ -227,13 +232,13 @@ describe("handler", () => {
         }),
       }),
     ]);
-    expect(sendMessage).toHaveBeenCalledWith(
+    expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
       1,
-      expect.stringContaining("Confirm to save"),
+      expect.stringContaining("✓ categories"),
       { confirm: "ing-1" }, { thread: undefined },
     );
-    expect(String(vi.mocked(sendMessage).mock.calls[0][2]).split("\n")[0]).not.toMatch(/of 1\)/);
+    expect(String(vi.mocked(sendRichMessage).mock.calls[0][2]).match(/<h3>(.*?)<\/h3>/)![1]).not.toMatch(/of 1\)/);
   });
 
   it("adds a likely duplicate to a saved card's checks and keeps Confirm", async () => {
@@ -244,9 +249,9 @@ describe("handler", () => {
     await handler(event({ update_id: 30, message: { chat: { id: 1 }, text: "12.50 lunch" } }));
 
     expect(findDuplicates).toHaveBeenCalledWith("ing-1");
-    const text = String(vi.mocked(sendMessage).mock.calls[0][2]);
+    const text = String(vi.mocked(sendRichMessage).mock.calls[0][2]);
     expect(text).toContain('! Possible duplicate: CAD 12.50 on 2026-08-16, "lunch" (saved)');
-    expect(text).toContain("Confirm to save");
+    expect(text).toContain("✓ categories");
     expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true });
   });
 
@@ -257,9 +262,9 @@ describe("handler", () => {
     await handler(event({ update_id: 37, message: { chat: { id: 1 }, text: "12.50 lunch" } }));
 
     expect(error).toHaveBeenCalledWith("recurring match error", expect.any(Error));
-    const text = String(vi.mocked(sendMessage).mock.calls[0][2]);
-    expect(text).toContain("Recurring: no");
-    expect(text).toContain("Confirm to save");
+    const text = String(vi.mocked(sendRichMessage).mock.calls[0][2]);
+    expect(text).toContain("not recurring");
+    expect(text).toContain("✓ categories");
     expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true, series: undefined });
     error.mockRestore();
   });
@@ -271,7 +276,7 @@ describe("handler", () => {
     await handler(event({ update_id: 31, message: { chat: { id: 1 }, text: "12.50 lunch" } }));
 
     expect(error).toHaveBeenCalledWith("duplicate check error", expect.any(Error));
-    expect(sendMessage).toHaveBeenCalledWith(
+    expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
       1,
       expect.not.stringContaining("duplicate"),
@@ -288,9 +293,9 @@ describe("handler", () => {
     await handler(event({ update_id: 38, message: { chat: { id: 1 }, text: "12.50 lunch" } }));
 
     expect(error).toHaveBeenCalledWith("oldest date error", expect.any(Error));
-    const text = String(vi.mocked(sendMessage).mock.calls[0][2]);
+    const text = String(vi.mocked(sendRichMessage).mock.calls[0][2]);
     expect(text).toContain("! date 2022-09-26 is more than a year ago: check it");
-    expect(text).toContain("Confirm to save");
+    expect(text).toContain("✓ categories");
     expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true });
     error.mockRestore();
   });
@@ -301,7 +306,7 @@ describe("handler", () => {
     await handler(event({ update_id: 32, message: { chat: { id: 1 }, text: "12.50 lunch" } }));
 
     expect(findFrequentMerchant).toHaveBeenCalledWith("ing-1", 3);
-    const text = String(vi.mocked(sendMessage).mock.calls[0][2]);
+    const text = String(vi.mocked(sendRichMessage).mock.calls[0][2]);
     expect(text).toContain("💡 You've bought from Maple Kiosk 4 times. Send /addmerchant Maple Kiosk to track it.");
     expect(reviewKeyboard).toHaveBeenCalledWith("ing-1", { confirm: true });
   });
@@ -313,7 +318,7 @@ describe("handler", () => {
     await handler(event({ update_id: 33, message: { chat: { id: 1 }, text: "12.50 lunch" } }));
 
     expect(error).toHaveBeenCalledWith("merchant hint error", expect.any(Error));
-    expect(sendMessage).toHaveBeenCalledWith("t", 1, expect.not.stringContaining("💡"), { confirm: "ing-1" }, { thread: undefined });
+    expect(sendRichMessage).toHaveBeenCalledWith("t", 1, expect.not.stringContaining("💡"), { confirm: "ing-1" }, { thread: undefined });
     error.mockRestore();
   });
 
@@ -510,7 +515,7 @@ describe("handler", () => {
         }),
       }),
     ]);
-    expect(sendMessage).toHaveBeenCalledWith(
+    expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
       1,
       expect.stringMatching(/defaulted to today/i),
@@ -598,10 +603,11 @@ describe("handler", () => {
       "ing-1",
       expect.objectContaining({ date: "2026-08-17", date_source: "fix" }),
     );
-    expect(sendMessage).toHaveBeenCalledWith(
+    // The clock is 2026-08-18, so the card shows the date without its year.
+    expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
       1,
-      expect.stringContaining("2026-08-17"),
+      expect.stringContaining("<p>Expense · Aug 17 · "),
       { confirm: "ing-1" }, { thread: undefined },
     );
   });
@@ -706,7 +712,7 @@ describe("handler", () => {
       "11111111-1111-1111-1111-111111111111",
       { confirm: false },
     );
-    expect(sendMessage).toHaveBeenCalledWith(
+    expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
       1,
       expect.stringMatching(/date missing/i),
@@ -799,10 +805,10 @@ describe("handler", () => {
         }),
       }),
     ]);
-    expect(sendMessage).toHaveBeenCalledWith(
+    expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
       1,
-      expect.stringContaining("Confirm to save"),
+      expect.stringContaining("✓ categories"),
       { confirm: "11111111-1111-1111-1111-111111111111" }, { thread: undefined },
     );
     expect(extractFromText).not.toHaveBeenCalled();
@@ -845,7 +851,7 @@ describe("handler", () => {
         }),
       }),
     ]);
-    expect(sendMessage).toHaveBeenCalledWith(
+    expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
       1,
       expect.stringMatching(/defaulted to today/i),
@@ -975,10 +981,10 @@ describe("handler", () => {
       "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
       { confirm: true, series: undefined },
     );
-    expect(sendMessage).toHaveBeenCalledWith(
+    expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
       1,
-      expect.stringContaining("CAD 12.50"),
+      expect.stringContaining("· $12.50</h3>"),
       { confirm: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" }, { thread: undefined },
     );
   });
@@ -1043,7 +1049,7 @@ describe("handler", () => {
       }),
     );
     expect(applyIngestionEdit).toHaveBeenCalledWith("ing-1", patched);
-    expect(sendMessage).toHaveBeenCalledWith(
+    expect(sendRichMessage).toHaveBeenCalledWith(
       "t",
       1,
       expect.stringContaining("14.50"),
@@ -1219,12 +1225,14 @@ describe("multi-event messages", () => {
     const rows = vi.mocked(insertPendingIngestions).mock.calls[0][0];
     expect(rows.map((r) => r.eventIndex)).toEqual([0, 1]);
     expect(rows.every((r) => r.telegramUpdateId === 50)).toBe(true);
-    const texts = vi.mocked(sendMessage).mock.calls.map((c) => String(c[2]).split("\n")[0]);
-    expect(texts).toEqual([
-      "Expense · 2026-08-17 · CAD 12.50 (1 of 2)",
-      "Expense · 2026-08-17 · CAD 5.00 (2 of 2)",
+    const cards = vi.mocked(sendRichMessage).mock.calls.map((c) => String(c[2]));
+    expect(cards.map((html) => html.match(/<h3>(.*?)<\/h3>/)?.[1])).toEqual([
+      "Chipotle · $12.50 (1 of 2)",
+      "pharmacy items · $5.00 (2 of 2)",
     ]);
-    expect(vi.mocked(sendMessage).mock.calls.every((c) => c[3])).toBe(true);
+    for (const html of cards) expect(html).toMatch(/<p>Expense · Aug 17(, 2026)? · /);
+    expect(vi.mocked(sendRichMessage).mock.calls.every((c) => c[3])).toBe(true);
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it("persists the valid event, previews the invalid one without buttons, and moves usage", async () => {
@@ -1239,11 +1247,14 @@ describe("multi-event messages", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].eventIndex).toBe(1);
     expect(rows[0].extraction.usage).toEqual({ extractor: { input: 7, output: 3 } });
-    const calls = vi.mocked(sendMessage).mock.calls;
-    expect(calls).toHaveLength(2);
-    expect(calls[0][3]).toBeUndefined();
-    expect(String(calls[0][2])).toContain("✗");
-    expect(calls[1][3]).toBeDefined();
+    // The invalid event's preview is plain text with no buttons; the saved one's card is rich, and comes after it.
+    const previews = vi.mocked(sendMessage).mock.calls;
+    const cards = vi.mocked(sendRichMessage).mock.calls;
+    expect([previews.length, cards.length]).toEqual([1, 1]);
+    expect(previews[0][3]).toBeUndefined();
+    expect(String(previews[0][2])).toContain("✗");
+    expect(cards[0][3]).toBeDefined();
+    expect(vi.mocked(sendMessage).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(sendRichMessage).mock.invocationCallOrder[0]);
   });
 
   it("uploads a photo once, keyed by the first persisted event, shared by both rows", async () => {
@@ -1278,6 +1289,7 @@ describe("multi-event messages", () => {
     expect(putReceipt).not.toHaveBeenCalled();
     expect(insertPendingIngestions).not.toHaveBeenCalled();
     expect(vi.mocked(sendMessage).mock.calls.map((c) => c[3])).toEqual([undefined, undefined]);
+    expect(sendRichMessage).not.toHaveBeenCalled();
   });
 
   it("sends no cards when the batch is a webhook retry", async () => {
@@ -1287,6 +1299,7 @@ describe("multi-event messages", () => {
     const res = await handler(event({ update_id: 54, message: { chat: { id: 1 }, text: "two" } }));
 
     expect(sendMessage).not.toHaveBeenCalled();
+    expect(sendRichMessage).not.toHaveBeenCalled();
     expect(res).toMatchObject({ body: "duplicate" });
   });
 
@@ -1303,12 +1316,14 @@ describe("multi-event messages", () => {
   it("keeps sending cards and does not report a parse failure when a card send fails after saving", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.mocked(extractFromText).mockResolvedValue([extraction, pharmacy]);
-    vi.mocked(sendMessage).mockRejectedValueOnce(new Error("telegram 502"));
+    vi.mocked(sendRichMessage).mockRejectedValueOnce(new Error("socket hang up"));
 
     const res = await handler(event({ update_id: 56, message: { chat: { id: 1 }, text: "two" } }));
 
     expect(insertPendingIngestions).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendRichMessage).toHaveBeenCalledTimes(2);
+    // No answer is not a refusal: the card is not resent as plain text.
+    expect(sendMessage).not.toHaveBeenCalled();
     expect(vi.mocked(sendMessage).mock.calls.some((c) => /Couldn't/.test(String(c[2])))).toBe(false);
     expect(res).toMatchObject({ body: "ok" });
     expect(errorSpy).toHaveBeenCalledWith("card send error", expect.any(Error));

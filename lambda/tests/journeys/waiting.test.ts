@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { golden } from "../golden/golden.js";
-import { chat, gemini, labels, ledger, todayToronto, useJourneys } from "./harness.js";
+import { chat, gemini, labels, ledger, shownDate, todayToronto, useJourneys } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
   const { journeyConfig } = await import("./harness.js");
@@ -31,7 +31,8 @@ describe("a card waiting for a date", () => {
 
     await chat.text("2026-10-01");
     const fixed = chat.last();
-    expect(fixed.text.split("\n")[0]).toBe("Expense · 2026-10-01 · CAD 3.00");
+    expect(fixed.text.split("\n")[0]).toBe("Dollar Corner · $3.00");
+    expect(fixed.text.split("\n")[1]).toMatch(new RegExp(`^Expense · ${shownDate("2026-10-01")} · `));
     await chat.tap(fixed, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ date: "2026-10-01", amount: "3.00" }]);
   });
@@ -47,7 +48,8 @@ describe("a card waiting for a date", () => {
     expect((await ledger.ingestions())[0].status).toBe("pending");
     const resent = chat.last();
     // Resent like /pending: no (i of n) from the original batch.
-    expect(resent.text.split("\n")[0]).toBe(`Expense · ${todayToronto()} · CAD 3.00`);
+    expect(resent.text.split("\n")[0]).toBe("Dollar Corner · $3.00");
+    expect(resent.text.split("\n")[1]).toMatch(new RegExp(`^Expense · ${shownDate(todayToronto())} · `));
     expect(labels(resent)).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
     await chat.tap(resent, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "3.00" }]);

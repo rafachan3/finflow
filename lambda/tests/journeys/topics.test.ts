@@ -120,11 +120,13 @@ describe("each purchase in its own topic", () => {
     await chat.text("3 at Dollar Corner and 5 at Acme Mart Pharmacy");
     const creates = chat.calls("createForumTopic").length;
     const sends = chat.calls("sendMessage").length;
+    const cards = chat.calls("sendRichMessage").length;
 
     await chat.retry();
 
     expect(chat.calls("createForumTopic")).toHaveLength(creates);
     expect(chat.calls("sendMessage")).toHaveLength(sends);
+    expect(chat.calls("sendRichMessage")).toHaveLength(cards);
     expect(await ledger.ingestions()).toHaveLength(2);
   });
 

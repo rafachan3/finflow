@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { golden } from "../golden/golden.js";
-import { chat, gemini, labels, ledger, takeTelegramRejections, useJourneys } from "./harness.js";
+import { chat, gemini, labels, ledger, shownDate, takeTelegramRejections, useJourneys } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
   const { journeyConfig } = await import("./harness.js");
@@ -35,7 +35,7 @@ describe("the owner sees that a message was received", () => {
 
     expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍"]);
     expect(position(reaction("👀"))).toBeLessThan(position((c) => c.method === "getFile"));
-    const cardSent = chat.history().map((c) => c.method).lastIndexOf("sendMessage");
+    const cardSent = chat.history().map((c) => c.method).lastIndexOf("sendRichMessage");
     expect(position(reaction("👍"))).toBeGreaterThan(cardSent);
     expect(labels(chat.last())).toContain("Confirm");
   });
@@ -79,12 +79,14 @@ describe("the owner sees that a message was received", () => {
 
   it("Telegram resending a purchase sets 👍 again and sends no second card", async () => {
     await lunch();
-    const cards = chat.calls("sendMessage").length;
+    const cards = chat.calls("sendRichMessage").length;
+    const plain = chat.calls("sendMessage").length;
     await chat.retry();
 
     expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍", "👀", "👍"]);
     expect(await ledger.ingestions()).toHaveLength(1);
-    expect(chat.calls("sendMessage")).toHaveLength(cards);
+    expect(chat.calls("sendRichMessage")).toHaveLength(cards);
+    expect(chat.calls("sendMessage")).toHaveLength(plain);
   });
 
   it("a correction gets 👀, then 👍 once the corrected card is out", async () => {
@@ -93,7 +95,7 @@ describe("the owner sees that a message was received", () => {
     gemini.patch = golden("edit-amount").recorded;
     await chat.text("it was 14.50");
 
-    expect(chat.last().text.split("\n")[0]).toBe("Expense · 2026-10-25 · CAD 14.50");
+    expect(chat.last().text.split("\n")[0]).toBe("Sandwich Shop · $14.50");
     expect(chat.reactions(chat.lastOwnMessage())).toEqual(["👀", "👍"]);
   });
 
@@ -122,7 +124,7 @@ describe("the owner sees that a message was received", () => {
     await chat.text("2026-10-20");
     const date = chat.lastOwnMessage();
 
-    expect(chat.last().text.split("\n")[0]).toContain("2026-10-20");
+    expect(chat.last().text.split("\n")[1]).toContain(` · ${shownDate("2026-10-20")} · `);
     for (const id of [command, waiting, date]) expect(chat.reactions(id)).toEqual([]);
   });
 

@@ -35,7 +35,7 @@ describe("duplicate warning", () => {
     await chat.photo();
     const card = chat.last();
     expect(warnings(card.text)).toEqual([`! Same photo as a card from ${sentOn} (saved)`]);
-    expect(card.text).toContain("Confirm to save");
+    expect(card.text).toContain("✓ categories");
     expect(labels(card)).toEqual(REVIEW);
   });
 
@@ -76,7 +76,7 @@ describe("duplicate warning", () => {
 
     gemini.extract = { events: [event("transfer-withdrawal", 0, { from_account: "Emergency fund", to_account: null })] };
     await chat.text("took the 50 back out of my emergency fund on Oct 26");
-    expect(chat.last().text).toContain("From account: Emergency fund");
+    expect(chat.last().text.split("\n")[1]).toContain(" · Emergency fund → chequing · ");
     expect(warnings(chat.last().text)).toEqual([]);
   });
 
@@ -131,7 +131,7 @@ describe("duplicate warning", () => {
     expect(warnings(card.text)).toEqual([
       "! may repeat 2 earlier entries around 2026-10-25 that add up to this total",
     ]);
-    expect(card.text).toContain("Confirm to save");
+    expect(card.text).toContain("✓ categories");
     expect(labels(card)).toEqual(REVIEW);
   });
 

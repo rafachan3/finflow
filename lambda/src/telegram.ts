@@ -1,11 +1,17 @@
 import { commandMenu } from "./commands.js";
 
 /**
- * Telegram answered and refused the call (an HTTP error status or ok=false),
- * so it did not happen. A network error or timeout is not one of these: the
- * call may have gone through.
+ * Telegram answered with an error (an HTTP error status or ok=false). A 4xx
+ * means the call did not happen; a 5xx from a gateway may come after it did.
+ * A network error or timeout is not one of these: the call may have gone
+ * through.
  */
-export class TelegramError extends Error {}
+export class TelegramError extends Error {
+  /** The HTTP status, or ok=false's error_code. */
+  constructor(message: string, readonly status?: number) {
+    super(message);
+  }
+}
 
 async function callTelegram(
   botToken: string,
@@ -27,17 +33,20 @@ async function callTelegram(
     const text = await res.text().catch(() => "");
     throw new TelegramError(
       `Telegram ${method} HTTP ${res.status}${text ? `: ${text}` : ""}`,
+      res.status,
     );
   }
 
   const data = (await res.json()) as {
     ok?: boolean;
+    error_code?: number;
     description?: string;
     result?: unknown;
   };
   if (!data.ok) {
     throw new TelegramError(
       `Telegram ${method} ok=false${data.description ? `: ${data.description}` : ""}`,
+      data.error_code,
     );
   }
   return data;

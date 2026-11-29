@@ -48,7 +48,7 @@ describe("frequent merchant hint", () => {
     await buy("maple   KIOSK", 1);
     const shown = await card("Maple Kiosk");
     expect(hints(shown.text)).toEqual([HINT]);
-    expect(shown.text).toContain("Confirm to save");
+    expect(shown.text).toContain("✓ categories");
     expect(labels(shown)).toEqual(["Confirm", "Discard", "Edit", "Fix date"]);
 
     // A card resent by /pending carries the same hint.

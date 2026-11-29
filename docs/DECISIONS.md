@@ -4036,3 +4036,37 @@ arrived nothing told the owner the bot had it.
 - **Ruled out:** a typing indicator and a message draft (they last 5 s and 30 s,
   so neither survives a bad network or has a final state), and a placeholder
   message (an extra message in the chat for every expense).
+
+---
+
+## 2026-11-28: The confirmation card is a rich message, plain text only if Telegram refuses it
+
+A saved purchase's card is now a rich message (`sendRichMessage`, Variant A:
+a title, a details line, an item table and a checks line), built by
+`formatCard`. Owner rulings and choices a later session should not reopen:
+
+- **Fall back only on a refusal, never on no answer (ruling (b)):** a
+  refusal is a 4xx (HTTP 400–499, or ok=false with a 4xx `error_code`). It
+  logs `rich card refused` and sends today's plain card with the same
+  buttons. A send with no answer, or a 5xx (a gateway error can come after
+  Telegram delivered the message), may still have arrived, so it is not
+  resent; the row keeps no card id and `/pending` brings the card back.
+- **The date shows the year only when it is not the current Toronto year
+  (ruling (d)).**
+- **Under the item's name, not in the Bucket cell (ruling (g)):** the line's
+  bucket reason, its note and its tags go under the name; the Bucket cell
+  holds only needs or wants.
+- **The Category column drops the category:** it shows `subcategory › item
+  type` (the spec allows it; subcategory names are unique in the seed).
+- **The description shows only when it is not the title** (the title is the
+  merchant, else the description).
+- **"Confirm to save" is dropped:** the buttons say it.
+- **Unsaved and wait previews stay plain:** a card whose checks fail, and
+  the date and correction prompts, are not rich messages.
+- **Taps edit only the keyboard, so no card is converted (Task 1 (b), (c)):**
+  `editMessageReplyMarkup` on a rich message keeps its body, so Confirm,
+  Discard and the series toggle work on rich and old plain cards alike. A
+  corrected or resent card (Fix date, Edit, Keep as is, `/pending`) is a new
+  card, so it is rich.
+- **Accounts show whenever either side is set (F14):** `from → to`, with
+  `chequing` for the side left out.

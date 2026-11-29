@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { golden } from "../golden/golden.js";
 import { sql } from "../integration/db-helpers.js";
-import { chat, gemini, labels, ledger, useJourneys } from "./harness.js";
+import { chat, gemini, labels, ledger, shownDate, useJourneys } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
   const { journeyConfig } = await import("./harness.js");
@@ -26,6 +26,17 @@ const quebec = {
   })),
 };
 
+/** A rich card's title, and its type and date from the details line. */
+const header = (text: string) => {
+  const [title, details] = text.split("\n");
+  return [title, details.split(" · ").slice(0, 2).join(" · ")];
+};
+/** A rich card's checks line for these line amounts. */
+const sums = (lines: string, total: string) => `✓ ${lines} = ${total} · ✓ categories · ✓ buckets`;
+
+/** The date the card was saved with: the rich card shows it as `Nov 28`, not the ISO date an Edit sends back. */
+const storedDate = async () => (await sql<{ date: string }>("select extraction->>'date' as date from ingestions"))[0].date;
+
 const lineAmounts = () =>
   sql<{ description: string; amount: string }>(
     `select i.description, i.amount::text from transaction_items i order by i.amount`,
@@ -36,8 +47,8 @@ describe("tax and tip on a receipt", () => {
     gemini.extract = { events: [quebec] };
     await chat.photo();
     const card = chat.last().text;
-    expect(card.split("\n")[0]).toBe("Expense · 2026-10-25 · CAD 24.52");
-    expect(card).toContain("✓ lines 9.99 + 6.49 + 8.04 = 24.52");
+    expect(header(card)).toEqual(["Big Box Market · $24.52", `Expense · ${shownDate("2026-10-25")}`]);
+    expect(card.split("\n")).toContain(sums("9.99 + 6.49 + 8.04", "24.52"));
 
     await chat.tap(chat.last(), "Edit");
     // The model only adds the tip; the bot recomputes the lines and the total.
@@ -49,8 +60,8 @@ describe("tax and tip on a receipt", () => {
     expect(sent.items[2].amount).toBeUndefined();
 
     const fixed = chat.last();
-    expect(fixed.text.split("\n")[0]).toBe("Expense · 2026-10-25 · CAD 27.52");
-    expect(fixed.text).toContain("✓ lines 11.27 + 7.32 + 8.93 = 27.52");
+    expect(header(fixed.text)).toEqual(["Big Box Market · $27.52", `Expense · ${shownDate("2026-10-25")}`]);
+    expect(fixed.text.split("\n")).toContain(sums("11.27 + 7.32 + 8.93", "27.52"));
     await chat.tap(fixed, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "27.52", lines: 3 }]);
     expect((await lineAmounts()).map((l) => l.amount)).toEqual(["7.32", "8.93", "11.27"]);
@@ -96,8 +107,8 @@ describe("tax and tip on a receipt", () => {
     gemini.extract = { events: [coupon] };
     await chat.photo();
     const card = chat.last();
-    expect(card.text.split("\n")[0]).toBe("Expense · 2026-10-25 · CAD 21.39");
-    expect(card.text).toContain("✓ lines 8.71 + 5.66 + 7.02 = 21.39");
+    expect(header(card.text)).toEqual(["Big Box Market · $21.39", `Expense · ${shownDate("2026-10-25")}`]);
+    expect(card.text.split("\n")).toContain(sums("8.71 + 5.66 + 7.02", "21.39"));
     expect(labels(card)).toContain("Confirm");
 
     await chat.tap(card, "Edit");
@@ -106,8 +117,8 @@ describe("tax and tip on a receipt", () => {
     expect(JSON.parse(gemini.lastUserText[0])).toMatchObject({ amount: "21.39", discounts: ["3.00"] });
 
     const fixed = chat.last();
-    expect(fixed.text.split("\n")[0]).toBe("Expense · 2026-10-25 · CAD 22.39");
-    expect(fixed.text).toContain("✓ lines 9.14 + 5.94 + 7.31 = 22.39");
+    expect(header(fixed.text)).toEqual(["Big Box Market · $22.39", `Expense · ${shownDate("2026-10-25")}`]);
+    expect(fixed.text.split("\n")).toContain(sums("9.14 + 5.94 + 7.31", "22.39"));
     await chat.tap(fixed, "Confirm");
     expect((await lineAmounts()).map((l) => l.amount)).toEqual(["5.94", "7.31", "9.14"]);
   });
@@ -116,8 +127,8 @@ describe("tax and tip on a receipt", () => {
     gemini.extract = golden("receipt-order-discount").recorded;
     await chat.photo();
     const card = chat.last();
-    expect(card.text.split("\n")[0]).toBe("Expense · 2026-10-27 · CAD 31.04");
-    expect(card.text).toContain("✓ lines 6.21 + 8.28 + 16.55 = 31.04");
+    expect(header(card.text)).toEqual(["COPPER KETTLE · $31.04", `Expense · ${shownDate("2026-10-27")}`]);
+    expect(card.text.split("\n")).toContain(sums("6.21 + 8.28 + 16.55", "31.04"));
 
     await chat.tap(card, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "31.04", lines: 3 }]);
@@ -129,21 +140,21 @@ describe("tax and tip on a receipt", () => {
     gemini.extract = g.recorded;
     await chat.text((g.input as { text: string }).text);
     const card = chat.last();
-    expect(card.text.split("\n")[0]).toContain("CAD 29.30");
-    expect(card.text).toContain("✓ lines 21.31 + 7.99 = 29.30");
+    expect(card.text.split("\n")[0]).toBe("Maple Burger · $29.30");
+    expect(card.text.split("\n")).toContain(sums("21.31 + 7.99", "29.30"));
     expect(card.text).not.toMatch(/service fee/i);
 
     await chat.tap(card, "Edit");
     const [order] = (g.recorded as { events: object[] }).events;
     // The model keeps the card's date (today, defaulted) and replaces only the tip.
-    const today = card.text.split("\n")[0].split(" · ")[1];
+    const today = await storedDate();
     gemini.patch = { ...order, date: today, tip: "5.00" };
     await chat.text("the tip was 5");
     expect(JSON.parse(gemini.lastUserText[0])).toMatchObject({ date: today, fees: ["3.30"], tip: "4.00" });
 
     const fixed = chat.last();
-    expect(fixed.text.split("\n")[0]).toContain("CAD 30.30");
-    expect(fixed.text).toContain("✓ lines 22.04 + 8.26 = 30.30");
+    expect(fixed.text.split("\n")[0]).toBe("Maple Burger · $30.30");
+    expect(fixed.text.split("\n")).toContain(sums("22.04 + 8.26", "30.30"));
     await chat.tap(fixed, "Confirm");
     expect(await ledger.transactions()).toMatchObject([{ amount: "30.30", lines: 2 }]);
     expect((await lineAmounts()).map((l) => l.amount)).toEqual(["8.26", "22.04"]);
@@ -153,7 +164,7 @@ describe("tax and tip on a receipt", () => {
     const g = golden("same-place-lines");
     gemini.extract = g.recorded;
     await chat.text((g.input as { text: string }).text);
-    const today = chat.last().text.split("\n")[0].split(" · ")[1];
+    const today = await storedDate();
     await chat.tap(chat.last(), "Edit");
     const [order] = (g.recorded as { events: object[] }).events;
     gemini.patch = { ...order, date: today, tip: "5.00", fees: ["3.30", "3.30"] };

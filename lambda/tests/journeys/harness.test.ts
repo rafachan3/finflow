@@ -97,7 +97,7 @@ describe("the journey fakes", () => {
 
   it("count a rich send in failNextSends, and show a rich message as plain lines", async () => {
     chat.failNextSends(1);
-    await expect(sendRichMessage("t", 1, "<p>hi</p>")).rejects.toThrow(/HTTP 502/);
+    await expect(sendRichMessage("t", 1, "<p>hi</p>")).rejects.toThrow(/HTTP 400/);
     const html = "<h3>Acme Mart · $9.00</h3><table><tr><th>Item</th><th>$</th></tr><tr><td><b>Mini</b><br/>note</td><td>1.00</td></tr></table>";
     await sendRichMessage("t", 1, html, { inline_keyboard: [[{ text: "Go", callback_data: "g" }]] });
     expect(chat.last()).toMatchObject({
