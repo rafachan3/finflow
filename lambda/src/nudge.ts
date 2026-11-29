@@ -12,11 +12,12 @@
  *
  * - claimed, then sent → 'sent' with its message id;
  * - nothing to say → 'empty', no message;
- * - Telegram answered with an error, or the digest could not be built →
+ * - Telegram refused it (a 4xx), or the digest could not be built →
  *   'failed', and once every chat had its turn the function throws, so a
  *   retry claims it again (at most three attempts);
- * - no answer (timeout, reset) → left 'claimed' and not retried: the digest
- *   may have arrived, and a lost day costs less than a duplicate.
+ * - no answer (timeout, reset) or a 5xx → left 'claimed' and not retried: the
+ *   digest may have arrived (a gateway error can follow delivery), and a lost
+ *   day costs less than a duplicate.
  *
  * Recording 'failed' is best effort: with the database gone it stays
  * 'claimed', and that day is lost like an unanswered send.
@@ -65,7 +66,9 @@ async function runFor(botToken: string, chatId: number, runDate: string): Promis
       silent: !digest.ring,
     });
   } catch (err) {
-    if (err instanceof TelegramError) {
+    // Only a 4xx is a refusal. A 5xx (a gateway error can follow delivery) or an
+    // error with no status may have gone out, so it is treated like no answer.
+    if (err instanceof TelegramError && err.status !== undefined && err.status >= 400 && err.status < 500) {
       console.error("nudge send refused", err.message);
       return failRun(runDate, chatId);
     }
