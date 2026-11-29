@@ -114,7 +114,7 @@ describe("correcting a card with Edit", () => {
     expect(gemini.calls.slice(callsBefore)).toEqual([{ model: "gemini-3.6-flash", kind: "patch" }]);
     const fixed = chat.last();
     expect(fixed.text.split("\n")).toContain(
-      "Sub / owner says it is a need | 14.50 | Takeout / Quick Service › Meals & Prepared Food | needs",
+      "Sub | 14.50 | Takeout / Quick Service › Meals & Prepared Food | needs",
     );
 
     await chat.tap(fixed, "Confirm");

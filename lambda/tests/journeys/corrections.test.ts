@@ -487,7 +487,12 @@ describe("correcting an unsaved card by writing in its topic", () => {
 });
 
 describe("a card in its own topic shows only Confirm and Discard", () => {
-  const lastLine = (r: Reply) => r.text.split("\n").at(-1);
+  // The last card line before the collapsed reasons block.
+  const lastLine = (r: Reply) => {
+    const lines = r.text.split("\n");
+    const why = lines.indexOf("Why these buckets");
+    return lines.slice(0, why < 0 ? undefined : why).at(-1);
+  };
 
   it("a card in its own topic has only Confirm and Discard, and says to write there", async () => {
     const card = await lunchCard();

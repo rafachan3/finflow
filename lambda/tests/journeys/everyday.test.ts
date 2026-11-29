@@ -141,7 +141,7 @@ describe("logging one purchase", () => {
 
     const card = chat.last();
     expect(card.text.split("\n")).toContain(
-      "Washing machine / Housing / Laundry subcategory defaults to needs | 5.00 | Laundry | needs",
+      "Washing machine | 5.00 | Laundry | needs",
     );
     expect(card.text).not.toContain("Laundry Supply");
     await chat.tap(card, "Confirm");
@@ -167,9 +167,9 @@ describe("logging one purchase", () => {
     const gearLines = gear.text.split("\n");
     expect(gearLines).toContain("🏷 Travel");
     expect(gearLines).toContain(
-      "Neck pouch / no rule covers clothing; Clothing and accessories hint is wants | 24.00 | Clothing and accessories | wants",
+      "Neck pouch | 24.00 | Clothing and accessories | wants",
     );
-    expect(gearLines).toContain("Luggage tag / no rule covers it and Other shopping has no hint; wants | 9.00 | Other shopping | wants");
+    expect(gearLines).toContain("Luggage tag | 9.00 | Other shopping | wants");
     expect(gear.text).not.toContain("Other travel");
     await chat.tap(gear, "Confirm");
     expect(
@@ -194,7 +194,7 @@ describe("logging one purchase", () => {
 
     const [, music] = chat.replies();
     expect(music.text.split("\n")).toContain(
-      "Music streaming subscription / no rule covers subscriptions; Memberships hint is wants | 11.99 | Memberships | wants",
+      "Music streaming subscription | 11.99 | Memberships | wants",
     );
     expect(music.text).not.toContain("Entertainment and activities");
     await chat.tap(music, "Confirm");
@@ -345,9 +345,8 @@ describe("receipts and voice notes", () => {
 
     const card = chat.last();
     const rows = card.text.split("\n");
-    const why = "no rule covers clothing; Clothing and accessories hint is wants";
-    expect(rows).toContain(`Cup final T-shirt / ${why} | 8.30 | Clothing and accessories | wants`);
-    expect(rows).toContain(`Cup final keychain / ${why} | 4.00 | Clothing and accessories | wants`);
+    expect(rows).toContain(`Cup final T-shirt | 8.30 | Clothing and accessories | wants`);
+    expect(rows).toContain(`Cup final keychain | 4.00 | Clothing and accessories | wants`);
     expect(card.text).not.toContain("Entertainment and activities");
     await chat.tap(card, "Fix date");
     await chat.text("yesterday");

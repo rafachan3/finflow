@@ -141,7 +141,7 @@ function visibleText(body: Record<string, unknown>): string {
   return "visible" in parsed ? parsed.visible : text;
 }
 
-const RICH_TAGS = new Set(["h3", "p", "b", "i", "br", "table", "tr", "th", "td"]);
+const RICH_TAGS = new Set(["h3", "p", "b", "i", "br", "table", "tr", "th", "td", "details", "summary"]);
 const RICH_MAX = 32_768;
 
 /**
@@ -180,7 +180,7 @@ function richVisible(html: string): string {
   for (const [, tag, text] of html.matchAll(/<(\/?[a-z0-9]+\/?)>|([^<]+)/g)) {
     if (text !== undefined) {
       out += text.replace(/&(lt|gt|amp|quot|#\d+);/g, (_, e: string) => ENTITIES[e] ?? String.fromCodePoint(Number(e.slice(1))));
-    } else if (tag === "/h3" || tag === "/p" || tag === "/tr") {
+    } else if (tag === "/h3" || tag === "/p" || tag === "/tr" || tag === "/summary") {
       out += "\n";
     } else if (tag === "tr") {
       rowHasCell = false;

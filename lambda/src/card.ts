@@ -41,7 +41,6 @@ function itemRow(item: Extraction["items"][number]): string {
   const under = [
     item.tags?.length ? `🏷 ${esc(item.tags.join(", "))}` : "",
     item.note ? `📝 <i>${esc(item.note)}</i>` : "",
-    item.bucket_why ? `<i>${esc(item.bucket_why)}</i>` : "",
   ].filter(Boolean);
   const name = [`<b>${esc(item.description)}</b>`, ...under].join("<br/>");
   const category = esc(item.item_type ? `${item.subcategory} › ${item.item_type}` : item.subcategory);
@@ -85,6 +84,12 @@ export function formatCard(
   if (lighter) out.push(`<p>${esc(lighter)}</p>`);
   for (const err of checks.errors) out.push(`<p>${esc(`✗ ${err}`)}</p>`);
   if (write) out.push(`<p>${esc(write)}</p>`);
+  const why = e.items.filter((i) => i.bucket_why);
+  if (why.length) {
+    out.push(
+      `<details><summary>Why these buckets</summary>${why.map((i) => `<p>${esc(`${i.description} · ${i.bucket}: ${i.bucket_why}`)}</p>`).join("")}</details>`,
+    );
+  }
   return out.join("");
 }
 
