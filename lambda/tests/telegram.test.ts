@@ -5,6 +5,7 @@ import {
   botUsername,
   createForumTopic,
   deleteForumTopic,
+  editRichMessage,
   editForumTopic,
   registerCommandMenu,
   retireTopic,
@@ -181,6 +182,19 @@ describe("topics", () => {
       chat_id: 5,
       rich_message: { html: "<p>hi</p>" },
       message_thread_id: 42,
+      reply_markup: { inline_keyboard: [] },
+    });
+  });
+
+  it("edits a card in place as a rich message, keyboard included", async () => {
+    const fetchMock = answer({});
+    vi.stubGlobal("fetch", fetchMock);
+    await editRichMessage("T", 5, 9, "<p>hi</p>", { inline_keyboard: [] });
+    expect(sent(fetchMock).url).toBe("https://api.telegram.org/botT/editMessageText");
+    expect(sent(fetchMock).body).toEqual({
+      chat_id: 5,
+      message_id: 9,
+      rich_message: { html: "<p>hi</p>" },
       reply_markup: { inline_keyboard: [] },
     });
   });

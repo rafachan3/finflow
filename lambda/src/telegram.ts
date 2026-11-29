@@ -175,6 +175,25 @@ export async function editMessageText(
   });
 }
 
+/**
+ * Replaces a card's body with a rich message. An edit without `reply_markup`
+ * drops the keyboard, so the caller always passes it.
+ */
+export async function editRichMessage(
+  botToken: string,
+  chatId: number,
+  messageId: number,
+  html: string,
+  replyMarkup: object,
+): Promise<void> {
+  await postEdit(botToken, "editMessageText", {
+    chat_id: chatId,
+    message_id: messageId,
+    rich_message: { html },
+    reply_markup: replyMarkup,
+  });
+}
+
 /** Deletes a sent message; Telegram refuses one older than 48 hours. */
 export async function deleteMessage(botToken: string, chatId: number, messageId: number): Promise<void> {
   await postTelegram(botToken, "deleteMessage", { chat_id: chatId, message_id: messageId });

@@ -45,6 +45,10 @@ const telegram = {
   failStatus: 400,
   /** Sends that get no answer at all, as on a timeout or a reset connection. */
   dropSends: 0,
+  /** The same for editMessageText only; editMessageReplyMarkup is never counted. */
+  failEdits: 0,
+  failEditStatus: 400,
+  dropEdits: 0,
   files: {} as Record<string, string>,
   rejected: [] as string[],
   /** What each sent message shows now, after any edits, by message_id. */
@@ -52,6 +56,8 @@ const telegram = {
   nextMessageId: 1,
   /** When each sent message was sent, in Unix seconds, by message_id. */
   sentAt: new Map<number, number>(),
+  /** Messages whose topic was deleted: no longer shown, but Telegram still accepts an edit of them. */
+  inDeletedTopics: new Map<number, Shown>(),
   /** Deletes refused, as Telegram refuses a message older than 48 hours. */
   refuseDeletes: 0,
   /** Tap answers refused, as Telegram refuses one for a tap queued too long. */
@@ -190,16 +196,22 @@ function richVisible(html: string): string {
   return out.replace(/\n$/, "");
 }
 
-/** What a send shows: HTML parsed or, for a rich message, its plain lines. */
+/** A send or an edit whose body is a rich message's HTML. */
+function isRich(method: string, body: Record<string, unknown>): boolean {
+  return method === "sendRichMessage" || (method === "editMessageText" && body.rich_message !== undefined);
+}
+
+/** What a send or edit shows: HTML parsed or, for a rich message, its plain lines. */
 function shownOf(method: string, body: Record<string, unknown>): Pick<Shown, "text" | "rich" | "html"> {
-  if (method !== "sendRichMessage") return { text: visibleText(body) };
+  if (!isRich(method, body)) return { text: visibleText(body) };
   const html = String((body.rich_message as { html?: unknown } | undefined)?.html ?? "");
   return { text: richVisible(html), rich: true, html };
 }
 
 /** The Bot API limits the real Telegram enforces with HTTP 400. */
 function telegramViolation(method: string, body: Record<string, unknown>): string | null {
-  if (method === "sendMessage" || method === "editMessageText") {
+  const rich = isRich(method, body);
+  if ((method === "sendMessage" || method === "editMessageText") && !rich) {
     if (body.parse_mode === "HTML") {
       const parsed = parseHtml(typeof body.text === "string" ? body.text : "");
       if ("error" in parsed) return `${method}: can't parse entities: ${parsed.error}`;
@@ -208,7 +220,7 @@ function telegramViolation(method: string, body: Record<string, unknown>): strin
     const text = visibleText(body);
     if (text.length < 1 || text.length > 4096) return `${method}: text must be 1-4096 characters`;
   }
-  if (method === "sendRichMessage") {
+  if (rich) {
     const { html = "" } = shownOf(method, body);
     const error = parseRich(html);
     if (error) return `${method}: can't parse rich message: ${error}`;
@@ -221,10 +233,10 @@ function telegramViolation(method: string, body: Record<string, unknown>): strin
     if (!button.text) return `${method}: button text must not be empty`;
   }
   if (EDITS.has(method)) {
-    const current = telegram.shown.get(Number(body.message_id));
+    const current = telegram.shown.get(Number(body.message_id)) ?? telegram.inDeletedTopics.get(Number(body.message_id));
     if (!current) return `${method}: message to edit not found`;
     const next = {
-      text: typeof body.text === "string" ? visibleText(body) : current.text,
+      text: rich ? shownOf(method, body).text : typeof body.text === "string" ? visibleText(body) : current.text,
       keyboard: keyboardOf(body) ?? (method === "editMessageText" ? [] : current.keyboard),
     };
     // Only what a reader sees counts: a rich message's thread, flag and html never change by an edit.
@@ -323,11 +335,17 @@ const server = setupServer(
       telegram.sent.push({ method, body, failed: true });
       return HttpResponse.error();
     }
-    const failed = SENDS.has(method) && telegram.failSends > 0;
-    if (failed) telegram.failSends--;
+    if (method === "editMessageText" && telegram.dropEdits > 0) {
+      telegram.dropEdits--;
+      telegram.sent.push({ method, body, failed: true });
+      return HttpResponse.error();
+    }
+    const failed = (SENDS.has(method) && telegram.failSends > 0) || (method === "editMessageText" && telegram.failEdits > 0);
     if (failed) {
+      if (method === "editMessageText") telegram.failEdits--;
+      else telegram.failSends--;
       telegram.sent.push({ method, body, failed });
-      const status = telegram.failStatus;
+      const status = method === "editMessageText" ? telegram.failEditStatus : telegram.failStatus;
       const description = status < 500 ? "Bad Request: refused" : "Bad Gateway";
       return HttpResponse.json({ ok: false, error_code: status, description }, { status });
     }
@@ -366,12 +384,18 @@ const server = setupServer(
     telegram.sent.push({ method, body, failed });
     if (EDITS.has(method)) {
       const id = Number(body.message_id);
-      const current = telegram.shown.get(id)!;
-      telegram.shown.set(id, {
-        ...current,
-        text: typeof body.text === "string" ? visibleText(body) : current.text,
-        keyboard: keyboardOf(body) ?? (method === "editMessageText" ? [] : current.keyboard),
-      });
+      const store = telegram.shown.has(id) ? telegram.shown : telegram.inDeletedTopics;
+      const current = store.get(id)!;
+      const keyboard = keyboardOf(body) ?? (method === "editMessageText" ? [] : current.keyboard);
+      if (isRich(method, body)) {
+        store.set(id, { ...current, ...shownOf(method, body), keyboard });
+      } else if (method === "editMessageText") {
+        // A plain text edit leaves no rich body behind.
+        const { rich: _rich, html: _html, ...plain } = current;
+        store.set(id, { ...plain, text: visibleText(body), keyboard });
+      } else {
+        store.set(id, { ...current, keyboard });
+      }
     }
     if (method === "getFile") {
       const filePath = telegram.files[String(body.file_id)];
@@ -455,7 +479,11 @@ function topicCall(method: string, body: Record<string, unknown>) {
     if (name) telegram.topics.set(thread, name);
   } else {
     telegram.topics.delete(thread);
-    for (const [id, shown] of telegram.shown) if (shown.thread === thread) telegram.shown.delete(id);
+    for (const [id, shown] of telegram.shown) {
+      if (shown.thread !== thread) continue;
+      telegram.shown.delete(id);
+      telegram.inDeletedTopics.set(id, shown);
+    }
   }
   return HttpResponse.json({ ok: true, result: true });
 }
@@ -507,8 +535,12 @@ export function useJourneys(): void {
     telegram.failSends = 0;
     telegram.failStatus = 400;
     telegram.dropSends = 0;
+    telegram.failEdits = 0;
+    telegram.failEditStatus = 400;
+    telegram.dropEdits = 0;
     telegram.files = {};
     telegram.shown = new Map();
+    telegram.inDeletedTopics = new Map();
     telegram.nextMessageId = 1;
     telegram.sentAt = new Map();
     telegram.refuseDeletes = 0;
@@ -699,9 +731,10 @@ export const chat = {
    * text, or a receipt photo with this caption.
    */
   reply(to: Reply, text: string, as: "text" | "photo" = "text") {
+    // Telegram leaves `text` out of a replied-to rich message and carries its HTML in `rich_message`.
     const reply_to_message = {
       message_id: to.messageId,
-      text: to.text,
+      ...(to.rich ? { rich_message: { html: to.html } } : { text: to.text }),
       date: telegram.sentAt.get(to.messageId ?? -1),
       from: { id: 1, is_bot: true },
     };
@@ -846,6 +879,15 @@ export const chat = {
   /** The next n sends get no answer (the connection drops). */
   dropNextSends(n: number) {
     telegram.dropSends = n;
+  },
+  /** The next n editMessageText calls are answered with this HTTP error; editMessageReplyMarkup is never counted. */
+  failNextEdits(n: number, status = 400) {
+    telegram.failEdits = n;
+    telegram.failEditStatus = status;
+  },
+  /** The next n editMessageText calls get no answer (the connection drops). */
+  dropNextEdits(n: number) {
+    telegram.dropEdits = n;
   },
   /** Whether the latest message the owner received rings (no disable_notification). */
   rang(): boolean {
