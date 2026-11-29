@@ -881,6 +881,136 @@ async function insertTags(
   }
 }
 
+type HeaderIds = {
+  fundingId: number | null;
+  merchantId: number | null;
+  venueId: number | null;
+  channelId: number | null;
+  incomeSourceId: number | null;
+  toAccountId: number | null;
+  fromAccountId: number | null;
+};
+
+/** The ids an extraction's names resolve to; an expense with an unknown funding source throws. */
+async function headerIds(client: PoolClient, extraction: Extraction): Promise<HeaderIds> {
+  const fundingName = fundingSourceToPersist(
+    extraction.type,
+    extraction.funded_by,
+  );
+  const fundingId =
+    fundingName === null
+      ? null
+      : await lookupId(
+          client,
+          `SELECT id FROM funding_sources WHERE name = $1`,
+          [fundingName],
+        );
+  if (extraction.type === "expense" && fundingId === null) {
+    throw new Error(`funding source not found: ${extraction.funded_by}`);
+  }
+
+  const merchantId =
+    extraction.merchant === null
+      ? null
+      : await lookupId(
+          client,
+          // A name match beats another merchant's alias.
+          `SELECT id FROM merchants m
+           WHERE ${NAMES_MERCHANT("m", "$1::text")} AND hidden_at IS NULL
+           ORDER BY (name = $1::text) DESC, (${MERCHANT_KEY("name")} = ${MERCHANT_KEY("$1::text")}) DESC, id LIMIT 1`,
+          [extraction.merchant],
+        );
+
+  const venueId =
+    extraction.venue === null
+      ? null
+      : await lookupId(
+          client,
+          `SELECT id FROM venues WHERE name = $1`,
+          [extraction.venue],
+        );
+
+  // Absent on cards extracted before channels; validation above checked the name.
+  const channelId = extraction.channel
+    ? await lookupId(client, `SELECT id FROM channels WHERE name = $1`, [extraction.channel])
+    : null;
+
+  const incomeSourceId =
+    extraction.income_source === null
+      ? null
+      : await lookupId(
+          client,
+          `SELECT id FROM income_sources WHERE name = $1`,
+          [extraction.income_source],
+        );
+
+  const toAccountId =
+    extraction.to_account === null
+      ? null
+      : await lookupId(
+          client,
+          `SELECT id FROM accounts WHERE name = $1`,
+          [extraction.to_account],
+        );
+
+  // Absent on cards extracted before withdrawals; validation above checked the name.
+  const fromAccountId = extraction.from_account
+    ? await lookupId(client, `SELECT id FROM accounts WHERE name = $1`, [
+        extraction.from_account,
+      ])
+    : null;
+  return { fundingId, merchantId, venueId, channelId, incomeSourceId, toAccountId, fromAccountId };
+}
+
+/** Writes an expense's lines and their tags; income and transfers have none. */
+async function insertLines(client: PoolClient, transactionId: string, extraction: Extraction): Promise<void> {
+  if (extraction.type === "expense") {
+    for (const item of extraction.items) {
+      const sub = await client.query<{ id: number }>(
+        `SELECT s.id
+         FROM subcategories s
+         JOIN categories c ON c.id = s.category_id
+         WHERE c.name = $1 AND s.name = $2`,
+        [item.category, item.subcategory],
+      );
+      if (!sub.rowCount) {
+        throw new Error(
+          `subcategory not found: ${item.category} / ${item.subcategory}`,
+        );
+      }
+      let itemTypeId: number | null = null;
+      if (item.item_type) {
+        const it = await client.query<{ id: number }>(
+          `SELECT t.id
+           FROM item_types t
+           JOIN categories c ON c.id = t.category_id
+           WHERE c.name = $1 AND t.name = $2`,
+          [item.category, item.item_type],
+        );
+        itemTypeId = it.rows[0]?.id ?? null;
+      }
+      const line = await client.query<{ id: string }>(
+        `INSERT INTO transaction_items (
+           transaction_id, description, amount, subcategory_id, item_type_id, bucket, note
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id`,
+        [
+          transactionId,
+          item.description,
+          item.amount,
+          sub.rows[0].id,
+          itemTypeId,
+          item.bucket,
+          // Rows stored before line notes have none.
+          item.note ?? null,
+        ],
+      );
+      // Rows stored before line tags have none.
+      await insertTags(client, "transaction_item_tags", "transaction_item_id", line.rows[0].id, item.tags ?? []);
+    }
+  }
+}
+
 /** The recurring series a card proposed: link to it, or record "not this series". */
 export type CardSeriesChoice = { id: number; link: boolean };
 
@@ -934,72 +1064,9 @@ export async function confirmIngestion(
       );
     }
 
-    const fundingName = fundingSourceToPersist(
-      extraction.type,
-      extraction.funded_by,
-    );
-    const fundingId =
-      fundingName === null
-        ? null
-        : await lookupId(
-            client,
-            `SELECT id FROM funding_sources WHERE name = $1`,
-            [fundingName],
-          );
-    if (extraction.type === "expense" && fundingId === null) {
-      throw new Error(`funding source not found: ${extraction.funded_by}`);
-    }
-
-    const merchantId =
-      extraction.merchant === null
-        ? null
-        : await lookupId(
-            client,
-            // A name match beats another merchant's alias.
-            `SELECT id FROM merchants m
-             WHERE ${NAMES_MERCHANT("m", "$1::text")} AND hidden_at IS NULL
-             ORDER BY (name = $1::text) DESC, (${MERCHANT_KEY("name")} = ${MERCHANT_KEY("$1::text")}) DESC, id LIMIT 1`,
-            [extraction.merchant],
-          );
-
-    const venueId =
-      extraction.venue === null
-        ? null
-        : await lookupId(
-            client,
-            `SELECT id FROM venues WHERE name = $1`,
-            [extraction.venue],
-          );
-
-    // Absent on cards extracted before channels; validation above checked the name.
-    const channelId = extraction.channel
-      ? await lookupId(client, `SELECT id FROM channels WHERE name = $1`, [extraction.channel])
-      : null;
-
-    const incomeSourceId =
-      extraction.income_source === null
-        ? null
-        : await lookupId(
-            client,
-            `SELECT id FROM income_sources WHERE name = $1`,
-            [extraction.income_source],
-          );
-
-    const toAccountId =
-      extraction.to_account === null
-        ? null
-        : await lookupId(
-            client,
-            `SELECT id FROM accounts WHERE name = $1`,
-            [extraction.to_account],
-          );
-
-    // Absent on cards extracted before withdrawals; validation above checked the name.
-    const fromAccountId = extraction.from_account
-      ? await lookupId(client, `SELECT id FROM accounts WHERE name = $1`, [
-          extraction.from_account,
-        ])
-      : null;
+    const {
+      fundingId, merchantId, venueId, channelId, incomeSourceId, toAccountId, fromAccountId,
+    } = await headerIds(client, extraction);
 
     // FOR KEY SHARE holds off a concurrent delete until this commits; one that
     // committed first leaves no row, so the payment saves in no series.
@@ -1049,51 +1116,7 @@ export async function confirmIngestion(
       );
     }
 
-    if (extraction.type === "expense") {
-      for (const item of extraction.items) {
-        const sub = await client.query<{ id: number }>(
-          `SELECT s.id
-           FROM subcategories s
-           JOIN categories c ON c.id = s.category_id
-           WHERE c.name = $1 AND s.name = $2`,
-          [item.category, item.subcategory],
-        );
-        if (!sub.rowCount) {
-          throw new Error(
-            `subcategory not found: ${item.category} / ${item.subcategory}`,
-          );
-        }
-        let itemTypeId: number | null = null;
-        if (item.item_type) {
-          const it = await client.query<{ id: number }>(
-            `SELECT t.id
-             FROM item_types t
-             JOIN categories c ON c.id = t.category_id
-             WHERE c.name = $1 AND t.name = $2`,
-            [item.category, item.item_type],
-          );
-          itemTypeId = it.rows[0]?.id ?? null;
-        }
-        const line = await client.query<{ id: string }>(
-          `INSERT INTO transaction_items (
-             transaction_id, description, amount, subcategory_id, item_type_id, bucket, note
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-           RETURNING id`,
-          [
-            transactionId,
-            item.description,
-            item.amount,
-            sub.rows[0].id,
-            itemTypeId,
-            item.bucket,
-            // Rows stored before line notes have none.
-            item.note ?? null,
-          ],
-        );
-        // Rows stored before line tags have none.
-        await insertTags(client, "transaction_item_tags", "transaction_item_id", line.rows[0].id, item.tags ?? []);
-      }
-    }
+    await insertLines(client, transactionId, extraction);
 
     await insertTags(client, "transaction_tags", "transaction_id", transactionId, extraction.tags);
 
