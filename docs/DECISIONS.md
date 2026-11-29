@@ -4072,3 +4072,23 @@ a title, a details line, an item table and a checks line), built by
   card, so it is rich.
 - **Accounts show whenever either side is set (F14):** `from → to`, with
   `chequing` for the side left out.
+
+## 2026-11-28: The digest is retried only after a 4xx, never after a 5xx
+
+`nudge.ts` marked a digest run `failed` (so the schedule's retry claimed it
+and sent again) on any `TelegramError`, including a 5xx. A gateway error can
+come after Telegram delivered the message, so that retry could post the
+digest twice. The rule now matches the confirmation card's (see the entry
+above):
+
+- **A 4xx (HTTP 400–499, or ok=false with a 4xx `error_code`) is a refusal:**
+  nothing was delivered, the run is `failed`, and the retry claims it again
+  (at most three attempts, as before).
+- **A 5xx, an error with no status, or no answer is "unknown":** the run
+  stays `claimed`, nothing throws, nothing is resent. A lost day costs less
+  than a duplicate, and the next day's digest notes nothing for a `claimed`
+  day, same as a timeout today.
+- Ruled out: retrying a 5xx a limited number of times (a duplicate digest
+  costs the owner's attention each time, a missed one costs one day of
+  recurring reminders, and `/recurring` still lists everything); a separate
+  `unknown` status in `nudge_runs` (no reader would use it).

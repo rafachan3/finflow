@@ -483,6 +483,16 @@ describe("sending once a day", () => {
     expect(await runs()).toEqual([{ run_date: "2026-10-31", status: "claimed", attempts: 1, sent: false }]);
   });
 
+  it("a send answered with a 5xx may have gone out, so it is not sent again", async () => {
+    await gym();
+    // A gateway error can come after Telegram delivered the digest: like no answer, not a refusal.
+    chat.failNextSends(1, 502);
+    expect(await invokeNudge(at("2026-10-31"))).toEqual({ runDate: "2026-10-31", outcomes: ["unknown"] });
+    expect(await invokeNudge(at("2026-10-31"))).toEqual({ runDate: "2026-10-31", outcomes: ["handled"] });
+    expect(chat.replies()).toEqual([]);
+    expect(await runs()).toEqual([{ run_date: "2026-10-31", status: "claimed", attempts: 1, sent: false }]);
+  });
+
   it("a chat whose run cannot be claimed counts as failed, claims nothing and the others still run", async () => {
     await gym();
     fault.chats = [STRANGER, OWNER];
