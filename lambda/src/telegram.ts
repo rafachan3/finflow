@@ -387,6 +387,18 @@ export function toggleCardSeries<B extends { text: string; callback_data?: strin
   );
 }
 
+/** A correction card's buttons: `sc:` applies the correction to the saved purchase, `sd:` drops it. */
+export function correctionKeyboard(correctionId: string): { inline_keyboard: Button[][] } {
+  return {
+    inline_keyboard: [
+      [
+        { text: "Confirm", callback_data: `sc:${correctionId}`, style: "success" },
+        { text: "Discard", callback_data: `sd:${correctionId}`, style: "danger" },
+      ],
+    ],
+  };
+}
+
 /** A confirmed card's keyboard. Disabled with no callback_data, so it is shown greyed and a tap sends nothing. */
 export function savedCardKeyboard(): { inline_keyboard: InertButton[][] } {
   return { inline_keyboard: [[{ text: "✅ Saved", disabled: {} }]] };

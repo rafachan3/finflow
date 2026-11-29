@@ -4195,3 +4195,47 @@ replying to its card, used to start a new purchase. Now it corrects the open one
   row; Confirm then always links the proposed series.
 - **Ruled out:** an Edit button that opens the reply box (`ForceReply`). It is
   not needed once writing in the topic is the way.
+
+## 2026-11-29: Corrections to a saved purchase are proposals in `transaction_corrections`, applied in place on Confirm
+
+- **Where a correction lives.** Three options were weighed:
+  1. A correction kind on `ingestions`. Rejected: every ingestion query
+     (the status machine, the wait, `/pending`, the topic tidy-up, staging)
+     assumes one purchase per row, and each would need a filter; missing one
+     breaks a guard.
+  2. A trigger-kept history table plus `transactions.updated_at`. Rejected:
+     it audits after the write, but gives no card before Confirm.
+  3. **A separate `transaction_corrections` table (chosen).** The original
+     ingestion stays as it was, each correction message is one row, and its
+     own callbacks (`sc:` / `sd:`) never reach the ingestion paths.
+- **One pending correction per purchase.** Another reply while a card is
+  open is patched from that card, supersedes it and edits its message in
+  place.
+- **The staleness check is a snapshot.** Each correction keeps the saved
+  transaction as it was when its card was made; Confirm refuses it if the
+  transaction differs now. That also stops a correction overwriting an edit
+  made outside Telegram (SQL, a backfill).
+- **Only the changed groups are written:** the header fields that differ,
+  the lines only when they differ, the tags only when they differ. So a
+  merchant linked by the mention review and the recurring link survive.
+- **A kind change is refused by reply:** "Can't turn an expense into income
+  by reply. Send it as a new message in the main view instead; … stays as
+  saved." Changing the kind in place would orphan the series and the type's
+  own fields.
+- **Splits are not detected** (owner answer, 2026-11-29). The patch can only
+  return one purchase; the card shows the result, and Discard keeps the
+  saved one.
+- **Beyond the spec's list, a correction may also change the description**
+  (it counts as the purchase note), **the income source and the accounts**
+  (the income and transfer analogue of the merchant). A linked series keeps
+  its link even if its key no longer fits (ruling: the link is kept);
+  `/recurring` can unlink it.
+- **No dbt or `updated_at` change.** Marts are views, so the next dbt run
+  shows the corrected values.
+- **The original card is redrawn in place** with the corrected purchase and
+  ✅ Saved, and the topic renamed, best effort: a failure there is logged
+  and never reported as a failed correction.
+- **A correction that no longer passes its checks at Confirm** (taxonomy
+  drift) is refused and closed, so a tap never loops; other errors leave it
+  pending for another tap.
+

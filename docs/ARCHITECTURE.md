@@ -144,7 +144,15 @@ dbt models and the agent read it, so numbers agree everywhere.
   sends the card anew; no answer clears `card_message_id` for `/pending`.
   A photo there is still a new purchase in a new topic. A topic that also
   holds a guest card (its own topic was refused) takes only a reply to its
-  owner's card.
+  owner's card. In a saved purchase's (✅) topic the same message is
+  patched from the saved purchase (or from the open correction card) and
+  offered as a correction card (`sc:` / `sd:`); it is a proposal row in
+  `transaction_corrections` (`offerCorrection`), and the next reply
+  supersedes it and edits that card in place. Confirm (`confirmCorrection`)
+  locks the transaction, refuses it if the transaction changed since the
+  card was made, and writes only the fields, lines and tags that changed,
+  on the same transaction id; the original card and the topic are redrawn,
+  best effort. Discard touches neither the transaction nor the topic.
 - Idempotency: one Telegram update may yield several `ingestions` rows
   (one per event), unique on `(telegram_update_id, event_index)`. Telegram
   retries webhooks, and a retry re-runs Gemini, which can return a

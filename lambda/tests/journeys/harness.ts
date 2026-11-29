@@ -875,9 +875,13 @@ export const chat = {
   current(reply: Reply): Reply {
     return toReply(telegram.shown.get(reply.messageId!)!, reply.messageId);
   },
-  /** Telegram resending the last update, as it does when a webhook call times out. */
-  retry() {
-    return deliver(last);
+  /** Telegram resending an update, the last one by default, as it does when a webhook call times out. */
+  retry(update: unknown = last) {
+    return deliver(update);
+  },
+  /** The last update delivered, to resend later with `retry`. */
+  lastUpdate(): unknown {
+    return last;
   },
   withSecret(secret: string, text: string) {
     return deliver(message({ text }), secret);
@@ -1038,6 +1042,21 @@ export const ledger = {
               array(select g.name::text from transaction_tags tt join tags g on g.id = tt.tag_id
                     where tt.transaction_id = t.id order by 1) as tags
        from transactions t order by t.created_at`,
+    );
+  },
+  /** Corrections to saved purchases, oldest first. */
+  corrections() {
+    return sql<{
+      status: string;
+      correction: string;
+      transaction_id: string;
+      telegram_update_id: number;
+      has_before: boolean;
+      has_after: boolean;
+    }>(
+      `select status, correction, transaction_id::text, telegram_update_id::float8 as telegram_update_id,
+              before is not null as has_before, after is not null as has_after
+       from transaction_corrections order by created_at`,
     );
   },
 };

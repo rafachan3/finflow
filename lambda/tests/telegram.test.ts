@@ -3,6 +3,7 @@ import { COMMANDS, commandMenu } from "../src/commands.js";
 import {
   applyTopicSettings,
   botUsername,
+  correctionKeyboard,
   createForumTopic,
   deleteForumTopic,
   editRichMessage,
@@ -53,6 +54,19 @@ describe("reviewKeyboard", () => {
         ],
       ],
     });
+  });
+
+  it("the correction card has a green Confirm and a red Discard", () => {
+    expect(correctionKeyboard(id)).toEqual({
+      inline_keyboard: [
+        [
+          { text: "Confirm", callback_data: `sc:${id}`, style: "success" },
+          { text: "Discard", callback_data: `sd:${id}`, style: "danger" },
+        ],
+      ],
+    });
+    // Telegram's callback_data limit is 64 bytes.
+    expect(Buffer.byteLength(`sc:${id}`)).toBe(39);
   });
 
   it("a card in its own topic has only a green Confirm and a red Discard", () => {
