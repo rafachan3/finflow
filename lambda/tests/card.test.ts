@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { correctionChanges, correctionPreview, formatCard, formatCorrectionCard, WRITE_HERE } from "../src/card.js";
+import { changesPreview, CHANGING, correctionChanges, formatCard, formatChanges } from "../src/card.js";
 import type { CheckResult, Extraction } from "../src/extraction.js";
 
 const TODAY = "2026-11-27";
+const WHY = "<details><summary>Why these buckets</summary><p>Mini fridge · needs: replaces a broken appliance</p></details>";
 const ok: CheckResult = { ok: true, errors: [], warnings: [] };
 
 const acme: Extraction = {
@@ -50,8 +51,13 @@ const acme: Extraction = {
 describe("formatCard", () => {
   it("renders the Variant A card: title, details, note, one row per item, checks", () => {
     expect(formatCard(acme, ok, TODAY)).toBe(
-      "<h3>Acme Mart · $96.98</h3><p>Expense · Nov 24 · Supermarket · paid by you · not recurring</p><p>📝 <i>I was out of everything for the week.</i></p><table><tr><th>Item</th><th>$</th><th>Category</th><th>Bucket</th></tr><tr><td><b>Donuts</b><br/>🏷 Movie night</td><td>6.99</td><td>Groceries › Snacks &amp; Sweets</td><td>wants</td></tr><tr><td><b>Mini fridge</b><br/>📝 <i>the old one stopped cooling</i><br/><i>replaces a broken appliance</i></td><td>89.99</td><td>Household goods › Small Appliance</td><td>needs</td></tr></table><p>✓ 6.99 + 89.99 = 96.98 · ✓ categories · ✓ buckets</p>",
+      "<h3>Acme Mart · $96.98</h3><p>Expense · Nov 24 · Supermarket · paid by you · not recurring</p><p>📝 <i>I was out of everything for the week.</i></p><table><tr><th>Item</th><th>$</th><th>Category</th><th>Bucket</th></tr><tr><td><b>Donuts</b><br/>🏷 Movie night</td><td>6.99</td><td>Groceries › Snacks &amp; Sweets</td><td>wants</td></tr><tr><td><b>Mini fridge</b><br/>📝 <i>the old one stopped cooling</i></td><td>89.99</td><td>Household goods › Small Appliance</td><td>needs</td></tr></table><p>✓ 6.99 + 89.99 = 96.98 · ✓ categories · ✓ buckets</p><details><summary>Why these buckets</summary><p>Mini fridge · needs: replaces a broken appliance</p></details>",
     );
+  });
+
+  it("a card with no bucket reasons has no reasons block", () => {
+    const bare = { ...acme, items: acme.items.map(({ bucket_why: _, ...i }) => i) };
+    expect(formatCard(bare, ok, TODAY)).not.toContain("<details>");
   });
 
   it("names the channel, the funder and a tracked series in the details line", () => {
@@ -94,6 +100,7 @@ describe("formatCard", () => {
     for (const s of ["A&amp;B &lt;Deli&gt;", "2 &gt; 1", "Fish &amp; chips", "cheaper &lt; usual", "<td>&lt;x&gt;</td>", "recurring: A&amp;B", "! x &lt; y"]) {
       expect(out).toContain(s);
     }
+    expect(out).toContain("<p>Fish &amp; chips · needs: cheaper &lt; usual</p></details>");
     expect(out).not.toMatch(/&(?!amp;|lt;|gt;)/);
   });
 
@@ -101,17 +108,15 @@ describe("formatCard", () => {
     const e = { ...acme, meta: { model: "gemini-3.6-flash-lite", extractor_sha256: "a", taxonomy_sha256: "b" } };
     const out = formatCard(e, { ok: false, errors: ["date is missing"], warnings: ["Possible duplicate"] }, TODAY, undefined, "Try this.");
     expect(out.endsWith(
-      "</table><p>! Possible duplicate</p><p>💡 Try this.</p><p>! read by a lighter model while Gemini was busy — check categories and buckets</p><p>✗ date is missing</p>",
+      "</table><p>! Possible duplicate</p><p>💡 Try this.</p><p>! read by a lighter model while Gemini was busy — check categories and buckets</p><p>✗ date is missing</p>" + WHY,
     )).toBe(true);
     expect(out).not.toContain("✓");
   });
 
-  it("ends with the line that says to write in the topic, escaped", () => {
-    expect(formatCard(acme, ok, TODAY, undefined, undefined, undefined, WRITE_HERE).endsWith(
-      "<p>✓ 6.99 + 89.99 = 96.98 · ✓ categories · ✓ buckets</p><p>✏️ Write here to change anything</p>",
-    )).toBe(true);
-    expect(formatCard(acme, ok, TODAY, undefined, undefined, undefined, "a < b & c")).toMatch(/<p>a &lt; b &amp; c<\/p>$/);
-    expect(formatCard(acme, ok, TODAY).endsWith("✓ buckets</p>")).toBe(true);
+  it("no card says to write here: it ends with its checks line", () => {
+    const out = formatCard(acme, ok, TODAY);
+    expect(out.endsWith("✓ buckets</p>" + WHY)).toBe(true);
+    expect(out).not.toContain("✏️");
   });
 
   it("shows the year only for another year, says no date when the date is missing, and labels one of several cards", () => {
@@ -127,9 +132,9 @@ describe("correction card", () => {
   it("lists each changed field of a corrected purchase, and nothing else", () => {
     const next = { ...acme, amount: "97.98", date: "2026-11-23", merchant: "Deli Corner" };
     expect(correctionChanges(acme, next, TODAY)).toEqual([
-      "Amount: $96.98 → $97.98",
-      "Date: Nov 24 → Nov 23",
-      "Merchant: Acme Mart → Deli Corner",
+      { item: "—", field: "Amount", before: "$96.98", after: "$97.98" },
+      { item: "—", field: "Date", before: "Nov 24", after: "Nov 23" },
+      { item: "—", field: "Merchant", before: "Acme Mart", after: "Deli Corner" },
     ]);
     expect(correctionChanges(acme, acme, TODAY)).toEqual([]);
   });
@@ -137,18 +142,24 @@ describe("correction card", () => {
   it("lists added, removed and changed lines by name", () => {
     const milk = { ...acme.items[0]!, description: "Milk", amount: "4.99" };
     const next = { ...acme, items: [milk, { ...acme.items[1]!, bucket: "wants" as const }] };
-    expect(correctionChanges(acme, next, TODAY)).toEqual(["− Donuts 6.99", "+ Milk 4.99", "Mini fridge: needs → wants"]);
+    expect(correctionChanges(acme, next, TODAY)).toEqual([
+      { item: "Donuts", field: "Line", before: "6.99", after: "removed" },
+      { item: "Milk", field: "Line", before: "new", after: "4.99" },
+      { item: "Mini fridge", field: "Bucket", before: "needs", after: "wants" },
+    ]);
   });
 
-  it("renders the correction card: what changed, then the corrected purchase", () => {
-    const html = formatCorrectionCard(acme, ok, TODAY, ["Amount: $95.98 → $96.98", "Merchant: A&B → Acme Mart"], "Internet bill");
-    expect(
-      html.startsWith(
-        "<p><b>✏️ Correcting the saved purchase</b></p><p>Amount: $95.98 → $96.98</p><p>Merchant: A&amp;B → Acme Mart</p><h3>Acme Mart · $96.98</h3>",
-      ),
-    ).toBe(true);
-    expect(html).toContain("recurring: Internet bill");
-    expect(html.endsWith("<p>✏️ Write here to change anything</p>")).toBe(true);
-    expect(correctionPreview(acme, ok, ["Amount: $95.98 → $96.98"]).split("\n")[0]).toBe("✏️ Correcting the saved purchase");
+  it("renders What's changing as a table, every cell escaped", () => {
+    const merchant = [{ item: "—", field: "Merchant", before: "A&B", after: "Acme Mart" }];
+    expect(formatChanges(merchant, CHANGING)).toBe(
+      "<h3>✏️ What's changing</h3><table><tr><th>Item</th><th>Field</th><th>Before</th><th>After</th></tr><tr><td>—</td><td>Merchant</td><td>A&amp;B</td><td>Acme Mart</td></tr></table>",
+    );
+    expect(formatChanges([{ item: "<Sub>", field: "Note", before: "a > b", after: "c & d" }], CHANGING)).toContain(
+      "<tr><td>&lt;Sub&gt;</td><td>Note</td><td>a &gt; b</td><td>c &amp; d</td></tr>",
+    );
+    expect(changesPreview(merchant, CHANGING)).toBe("✏️ What's changing\nMerchant: A&B → Acme Mart");
+    expect(changesPreview([{ item: "Sub", field: "Amount", before: "14.00", after: "14.50" }], CHANGING)).toBe(
+      "✏️ What's changing\nSub · Amount: 14.00 → 14.50",
+    );
   });
 });

@@ -1443,12 +1443,13 @@ describe("corrections", () => {
     const change = (e: Extraction) => ({ ...e, notes: "for the office" });
     const firstExtraction = change(await current(p));
     const first = await offer(p, 920, change);
-    expect(first).toEqual({ id: expect.any(String), cardMessageId: null });
+    expect(first).toEqual({ id: expect.any(String), cardMessageId: null, changesMessageId: null });
     expect(await offer(p, 920, change)).toBe("duplicate");
     await db.setCorrectionCardMessage((first as { id: string }).id, 555);
+    await db.setCorrectionChangesMessage((first as { id: string }).id, 556);
 
     const second = await offer(p, 921, (e) => ({ ...e, notes: "for the team" }), firstExtraction);
-    expect(second).toEqual({ id: expect.any(String), cardMessageId: 555 });
+    expect(second).toEqual({ id: expect.any(String), cardMessageId: 555, changesMessageId: 556 });
     expect(await corrections()).toEqual([
       { status: "superseded", card: 555 },
       { status: "pending", card: 555 },
@@ -1457,6 +1458,7 @@ describe("corrections", () => {
       pending: { id: (second as { id: string }).id, extraction: { notes: "for the team" }, cardMessageId: 555 },
       saved: { notes: "stocking up" },
     });
+    expect(await db.confirmCorrection((second as { id: string }).id)).toMatchObject({ changesMessageId: 556 });
   });
 
   it("a correction built on a stale base is not offered", async () => {
@@ -1477,7 +1479,7 @@ describe("corrections", () => {
     expect((await db.findSavedPurchase(p.ingestionId))?.pending).toBeNull();
     expect(await offer(p, 936, (e) => e, { ...open, notes: "for the office" })).toBe("changed");
     const next = await offer(p, 937, (e) => ({ ...e, amount: "14.00", items: [{ ...e.items[0], amount: "14.00" }] }));
-    expect(next).toEqual({ id: expect.any(String), cardMessageId: null });
+    expect(next).toEqual({ id: expect.any(String), cardMessageId: null, changesMessageId: null });
     expect(await corrections()).toEqual([
       { status: "superseded", card: null },
       { status: "pending", card: null },
@@ -1520,8 +1522,10 @@ describe("corrections", () => {
     const p = await savedPurchase(860, oneLine);
     const before = await snapshot(p.transactionId);
     const id = await offered(p, 960, (e) => ({ ...e, notes: "for the office" }));
+    await db.setCorrectionChangesMessage(id, 561);
     expect(await db.discardCorrection(id)).toMatchObject({
       transactionId: p.transactionId,
+      changesMessageId: 561,
       saved: { notes: "stocking up" },
       extraction: { notes: "for the office" },
     });

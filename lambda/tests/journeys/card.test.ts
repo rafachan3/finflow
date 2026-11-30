@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { golden } from "../golden/golden.js";
+import { sql } from "../integration/db-helpers.js";
 import { chat, gemini, labels, ledger, shownDate, useJourneys } from "./harness.js";
 
 vi.mock("../../src/config.js", async () => {
@@ -27,7 +28,7 @@ async function plainLunch() {
 }
 
 describe("the confirmation card", () => {
-  it("a purchase's card is a rich message: title, details, tags, note, one row per item with its own tags and note, and the checks", async () => {
+  it("a purchase's card is a rich message: title, details, tags, note, one row per item with its own tags and note, the checks, and the bucket reasons", async () => {
     const receipt = golden("receipt-line-tag");
     gemini.extract = receipt.recorded;
     await chat.photo((receipt.input as { caption: string }).caption);
@@ -44,18 +45,54 @@ describe("the confirmation card", () => {
       TABLE,
     ]);
     const bananas =
-      "Bananas / 🏷 Partner / 📝 she skipped breakfast / default bucket for Groceries has no hint | 1.95 | Groceries › Ingredients & Staples | wants";
+      "Bananas / 🏷 Partner / 📝 she skipped breakfast | 1.95 | Groceries › Ingredients & Staples | wants";
     expect(lines.filter((l) => l === bananas)).toHaveLength(1);
     expect(lines.filter((l) => l !== bananas && (l.includes("🏷 Partner") || l.includes("📝 she skipped breakfast")))).toEqual([]);
-    // The checks line closes the card; only the `!` warnings (Pinewood Grocer is not in the lookup) follow it.
+    // After the checks line come the `!` warnings (Pinewood Grocer is not in the lookup), then the reasons block.
     const checks = lines.findIndex((l) => l.startsWith("✓ "));
     expect(lines[checks]).toMatch(/ = 18\.59 · ✓ categories · ✓ buckets$/);
-    expect(lines.slice(checks + 1).every((l) => l.startsWith("! "))).toBe(true);
+    const why = lines.indexOf("Why these buckets");
+    expect(why).toBeGreaterThan(checks);
+    expect(lines.slice(checks + 1, why).every((l) => l.startsWith("! "))).toBe(true);
+    const reasons = lines.slice(why + 1).filter(Boolean);
+    expect(reasons.length).toBeGreaterThan(0);
+    expect(reasons.every((l) => / · (needs|wants): /.test(l))).toBe(true);
+    expect(card.html).toContain("<details>");
+    expect(card.html).not.toContain("<details open");
 
     await chat.tap(card, "Confirm");
     expect(await ledger.transactions()).toHaveLength(1);
     expect(labels(chat.current(card))).toEqual(["✅ Saved"]);
     expect(chat.current(card).text).toBe(card.text);
+  });
+
+  it("Gemini's bucket reasons are kept off the item rows, one tap away", async () => {
+    const receipt = golden("receipt-line-tag");
+    gemini.extract = receipt.recorded;
+    await chat.photo((receipt.input as { caption: string }).caption);
+
+    const lines = chat.last().text.split("\n");
+    const why = lines.indexOf("Why these buckets");
+    expect(why).toBeGreaterThan(0);
+    const reason = "default bucket for Groceries has no hint";
+    expect(lines.slice(0, why).filter((l) => l.includes(reason))).toEqual([]);
+    const items = (await sql<{ extraction: { items: { bucket_why?: string }[] } }>("select extraction from ingestions"))[0]!.extraction.items;
+    const withReason = items.filter((i) => i.bucket_why);
+    expect(withReason.length).toBeGreaterThan(0);
+    expect(lines.slice(why + 1).filter((l) => l.includes(reason))).toHaveLength(withReason.filter((i) => i.bucket_why === reason).length);
+    expect(lines.slice(why + 1).filter((l) => / · (needs|wants): /.test(l))).toHaveLength(withReason.length);
+  });
+
+  it("a plain fallback card keeps Gemini's bucket reasons under their items", async () => {
+    const receipt = golden("receipt-line-tag");
+    gemini.extract = receipt.recorded;
+    chat.failNextSends(1);
+    await chat.photo((receipt.input as { caption: string }).caption);
+
+    const plain = chat.last();
+    expect(plain.rich).toBeUndefined();
+    expect(plain.text.split("\n")).toContain("  default bucket for Groceries has no hint");
+    expect(plain.text).not.toContain("Why these buckets");
   });
 
   it("an income card and a transfer card show no item table", async () => {

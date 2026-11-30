@@ -1434,7 +1434,7 @@ export type CorrectionOffer = {
  */
 export async function offerCorrection(
   offer: CorrectionOffer,
-): Promise<{ id: string; cardMessageId: number | null } | "duplicate" | "changed"> {
+): Promise<{ id: string; cardMessageId: number | null; changesMessageId: number | null } | "duplicate" | "changed"> {
   try {
     return await inTransaction(async (client) => {
       // Serialises every offer and Confirm on this purchase.
@@ -1459,18 +1459,19 @@ export async function offerCorrection(
         [offer.transactionId, JSON.stringify(saved.saved), JSON.stringify(offer.base)],
       );
       if (current.rows[0].changed) return "changed";
-      const superseded = await client.query<{ cardMessageId: number | null }>(
+      const superseded = await client.query<{ cardMessageId: number | null; changesMessageId: number | null }>(
         `UPDATE transaction_corrections SET status = 'superseded', decided_at = now()
          WHERE transaction_id = $1 AND status = 'pending'
-         RETURNING card_message_id AS "cardMessageId"`,
+         RETURNING card_message_id AS "cardMessageId", changes_message_id AS "changesMessageId"`,
         [offer.transactionId],
       );
       const cardMessageId = superseded.rows[0]?.cardMessageId ?? null;
+      const changesMessageId = superseded.rows[0]?.changesMessageId ?? null;
       const inserted = await client.query<{ id: string }>(
         `INSERT INTO transaction_corrections (
            transaction_id, ingestion_id, telegram_update_id, raw_payload, correction,
-           base, extraction, before, card_message_id
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, ${SNAPSHOT("$1::uuid")}, $8)
+           base, extraction, before, card_message_id, changes_message_id
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, ${SNAPSHOT("$1::uuid")}, $8, $9)
          RETURNING id`,
         [
           offer.transactionId,
@@ -1481,9 +1482,10 @@ export async function offerCorrection(
           JSON.stringify(offer.base),
           JSON.stringify(offer.extraction),
           cardMessageId,
+          changesMessageId,
         ],
       );
-      return { id: inserted.rows[0].id, cardMessageId };
+      return { id: inserted.rows[0].id, cardMessageId, changesMessageId };
     });
   } catch (err) {
     // The unique update id is the backstop for an offer of this update racing another purchase's.
@@ -1498,12 +1500,19 @@ export async function setCorrectionCardMessage(correctionId: string, messageId: 
   await db.query("UPDATE transaction_corrections SET card_message_id = $2 WHERE id = $1", [correctionId, messageId]);
 }
 
+/** The "What's changing" table above the correction card; null when none is live. */
+export async function setCorrectionChangesMessage(correctionId: string, messageId: number | null): Promise<void> {
+  const db = await getPool();
+  await db.query("UPDATE transaction_corrections SET changes_message_id = $2 WHERE id = $1", [correctionId, messageId]);
+}
+
 export type CorrectionDecided = {
   ingestionId: string;
   transactionId: string;
   threadId: number | null;
   savedCardMessageId: number | null;
   correctionCardMessageId: number | null;
+  changesMessageId: number | null;
   /** The purchase before this correction. */
   saved: Extraction;
   /** The correction. */
@@ -1519,10 +1528,11 @@ type CorrectionRow = {
   ingestionId: string;
   extraction: Extraction;
   cardMessageId: number | null;
+  changesMessageId: number | null;
 };
 
 const CORRECTION_COLUMNS = `status, transaction_id AS "transactionId", ingestion_id AS "ingestionId",
-  extraction, card_message_id AS "cardMessageId"`;
+  extraction, card_message_id AS "cardMessageId", changes_message_id AS "changesMessageId"`;
 
 function decided(row: SavedRow, correction: CorrectionRow): CorrectionDecided {
   return {
@@ -1531,6 +1541,7 @@ function decided(row: SavedRow, correction: CorrectionRow): CorrectionDecided {
     threadId: row.threadId,
     savedCardMessageId: row.cardMessageId,
     correctionCardMessageId: correction.cardMessageId,
+    changesMessageId: correction.changesMessageId,
     saved: row.saved,
     extraction: correction.extraction,
     seriesName: row.seriesName,

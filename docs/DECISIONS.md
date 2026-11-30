@@ -4253,3 +4253,26 @@ replying to its card, used to start a new purchase. Now it corrects the open one
   extraction's. The name a re-read of its media found counts only while the
   saved merchant is still the one first read, so a merchant corrected away
   is never linked back without a card.
+
+## 2026-11-30: Card readability
+
+- **Hint: none.** An input-field placeholder beside an inline keyboard did not
+  show on the phone, so the card carries no "write here" hint of any kind and
+  the line is gone from every card, plain ones too.
+- **Reasons: a collapsed "Why these buckets" block.** Telegram rich HTML has no
+  footnote syntax; the block arrives collapsed and one tap opens it. Ruled out:
+  footnotes on the bucket (not expressible).
+- **Ruled out: approach C**, showing a reason only when the bucket differs from
+  the subcategory default. Rejected for predictability: a missing reason would
+  not say whether the bucket was the default or had no reason.
+- **The correction card dropped its "✏️ Correcting the saved purchase" header.**
+  The What's changing table above it says what is changing.
+- **A stale correction's table is retitled "Not applied — This purchase changed
+  since."** without rebuilding its rows, so it never shows changes the owner
+  did not see.
+- **A retitle refused by Telegram (4xx) falls back to a plain-text edit.** No
+  answer or a 5xx is logged and never resent.
+- **A superseded table whose edit is refused is deleted after the fresh one is
+  sent**, so the topic keeps one live table.
+- **The table keeps its Item | Field | Before | After headers.** A small
+  sideways scroll was judged acceptable; shorter headers looked too tight.

@@ -44,6 +44,8 @@ import {
   setIngestionAwaitingEdit,
   setIngestionCardMessage,
   setCorrectionCardMessage,
+  setCorrectionChangesMessage,
+  type CorrectionDecided,
   setIngestionTopic,
   getIngestion,
   findSharingIngestion,
@@ -86,7 +88,16 @@ import {
   type Keyboard,
   type MentionTap,
 } from "./mentions.js";
-import { correctionChanges, correctionPreview, formatCard, formatCorrectionCard, WRITE_DATE, WRITE_HERE } from "./card.js";
+import {
+  type Change,
+  CHANGED,
+  changesPreview,
+  CHANGING,
+  correctionChanges,
+  formatCard,
+  formatChanges,
+  NOT_APPLIED,
+} from "./card.js";
 import { cardSeries, type CardSeries } from "./recurring-card.js";
 import { handleDigestTap, parseDigestTap } from "./recurring-digest.js";
 import { handleRecurringTap, answerPrompt, parseRecurringTap, savedKeyboard, sendRecurringList } from "./recurring-menu.js";
@@ -96,6 +107,7 @@ import {
   botUsername,
   correctionKeyboard,
   createForumTopic,
+  deleteMessage,
   downloadTelegramFile,
   editForumTopic,
   editMessageReplyMarkup,
@@ -575,7 +587,7 @@ async function cardParts(
   opts: CardOpts = {},
 ): Promise<{ html: string; plain: string; keyboard: ReturnType<typeof reviewKeyboard> }> {
   const { confirm } = previewOffer(extraction, checks);
-  // Only a card in its purchase's own topic says to write there; a lookup error keeps the full keyboard.
+  // Only a card in its purchase's own topic drops Edit and Fix date; a lookup error keeps the full keyboard.
   let inTopic = false;
   if (opts.thread !== undefined) {
     try {
@@ -584,7 +596,6 @@ async function cardParts(
       console.error("card topic lookup error", err);
     }
   }
-  const write = inTopic ? (confirm ? WRITE_HERE : WRITE_DATE) : undefined;
   let duplicates: string[] = [];
   try {
     duplicates = duplicateWarnings(await findDuplicates(ingestionId));
@@ -619,8 +630,8 @@ async function cardParts(
   // A warning or hint only adds a line; Confirm still follows the checks alone.
   const shown = { ...checks, warnings: [...checks.warnings, ...dates, ...duplicates] };
   return {
-    html: formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined, write),
-    plain: formatPreview(extraction, shown, opts.position, hint, series ?? undefined, write),
+    html: formatCard(extraction, shown, todayToronto(), opts.position, hint, series ?? undefined),
+    plain: formatPreview(extraction, shown, opts.position, hint, series ?? undefined),
     keyboard: reviewKeyboard(ingestionId, { confirm, series: series ?? undefined, inTopic }),
   };
 }
@@ -979,6 +990,13 @@ async function offerSavedCorrection(args: {
   }
   if (offered === "changed") return refuse(CHANGED_WHILE_READING);
 
+  // The correction is recorded: from here a failure of either message is
+  // logged, and replying again supersedes it with both messages.
+  try {
+    await showChanges(config.botToken, chatId, offered, changes, thread);
+  } catch (err) {
+    console.error("changes send error", err);
+  }
   try {
     let oldest: string | null = null;
     try {
@@ -987,58 +1005,136 @@ async function offerSavedCorrection(args: {
       console.error("oldest date error", err);
     }
     const shown = { ...checks, warnings: [...checks.warnings, ...dateWarnings(next.date, today, oldest)] };
+    const series = saved.seriesName ? { name: saved.seriesName, note: null } : undefined;
     await showCorrectionCard(config.botToken, chatId, offered, {
-      html: formatCorrectionCard(next, shown, today, changes, saved.seriesName),
-      plain: correctionPreview(next, shown, changes, saved.seriesName),
+      html: formatCard(next, shown, today, undefined, undefined, series),
+      plain: formatPreview(next, shown, undefined, undefined, series),
       thread,
     });
   } catch (err) {
-    // The correction is recorded: replying again supersedes it with a new card.
     console.error("card send error", err);
   }
   await finish(DONE);
   return ok("ok");
 }
 
-/**
- * The correction card, edited in place over the card of the correction it
- * superseded, else sent in the topic. A refused edit sends it anew and
- * retires the old card; a refused rich send falls back to plain text. No
- * answer or a 5xx clears the card's id, since it may have landed.
- */
+/** The What's changing table above a correction card; it has no buttons. */
+async function showChanges(
+  botToken: string,
+  chatId: number,
+  offered: { id: string; changesMessageId: number | null },
+  changes: Change[],
+  thread: number,
+): Promise<void> {
+  await showCorrectionMessage(
+    botToken,
+    chatId,
+    offered.changesMessageId,
+    { html: formatChanges(changes, CHANGING), plain: changesPreview(changes, CHANGING), thread },
+    (id) => setCorrectionChangesMessage(offered.id, id),
+  );
+}
+
+/** The correction card: the ordinary card of the corrected purchase, with Confirm and Discard. */
 async function showCorrectionCard(
   botToken: string,
   chatId: number,
   offered: { id: string; cardMessageId: number | null },
   card: { html: string; plain: string; thread: number },
 ): Promise<void> {
-  const keyboard = correctionKeyboard(offered.id);
-  const inherited = offered.cardMessageId;
+  await showCorrectionMessage(
+    botToken,
+    chatId,
+    offered.cardMessageId,
+    { ...card, keyboard: correctionKeyboard(offered.id) },
+    (id) => setCorrectionCardMessage(offered.id, id),
+  );
+}
+
+/**
+ * A correction's message, edited in place over the one of the correction it
+ * superseded (offerCorrection already gave this correction that id), else
+ * sent in the topic. A refused edit sends it anew and retires the old
+ * message: a card loses its buttons, a table is deleted. A refused rich send
+ * falls back to plain text. No answer or a 5xx clears the id, since it may
+ * have landed, and is never resent.
+ */
+async function showCorrectionMessage(
+  botToken: string,
+  chatId: number,
+  inherited: number | null,
+  msg: { html: string; plain: string; thread: number; keyboard?: object },
+  setId: (messageId: number | null) => Promise<void>,
+): Promise<void> {
   let messageId: number | undefined;
   try {
     if (inherited !== null) {
       try {
-        // offerCorrection already gave this correction the inherited card's id.
-        await editRichMessage(botToken, chatId, inherited, card.html, keyboard);
+        await editRichMessage(botToken, chatId, inherited, msg.html, msg.keyboard);
         return;
       } catch (err) {
         if (!refused(err)) throw err;
-        console.error("correction card edit refused", err);
+        console.error("correction message edit refused", err);
       }
     }
     try {
-      messageId = await sendRichMessage(botToken, chatId, card.html, keyboard, { thread: card.thread });
+      messageId = await sendRichMessage(botToken, chatId, msg.html, msg.keyboard, { thread: msg.thread });
     } catch (err) {
       if (!refused(err)) throw err;
-      console.error("rich card refused", err);
-      messageId = await sendMessage(botToken, chatId, card.plain, keyboard, { thread: card.thread });
+      console.error("rich correction message refused", err);
+      messageId = await sendMessage(botToken, chatId, msg.plain, msg.keyboard, { thread: msg.thread });
     }
   } catch (err) {
-    await setCorrectionCardMessage(offered.id, null);
+    await setId(null);
     throw err;
   }
-  await setCorrectionCardMessage(offered.id, messageId ?? null);
-  if (inherited !== null) await retireCard(botToken, chatId, inherited);
+  await setId(messageId ?? null);
+  if (inherited === null) return;
+  if (msg.keyboard) {
+    await retireCard(botToken, chatId, inherited);
+    return;
+  }
+  // Left in the topic, the old table would keep saying What's changing for a correction that is closed.
+  try {
+    await deleteMessage(botToken, chatId, inherited);
+  } catch (err) {
+    console.error("changes delete error", err);
+  }
+}
+
+const CHANGED_SINCE = "This purchase changed since.";
+
+/**
+ * Retitles a closed correction's What's changing table (`CHANGED` or
+ * `NOT_APPLIED`); nothing when it has none. Its rows are recomputed, except
+ * on the stale path: against the purchase as it is now they would offer to
+ * undo the change made since, so the table says only that. A refused rich
+ * edit becomes a plain one; any other failure is only logged.
+ */
+async function retitleChanges(
+  botToken: string,
+  chatId: number,
+  decided: CorrectionDecided,
+  title: string,
+  stale = false,
+): Promise<void> {
+  const messageId = decided.changesMessageId;
+  if (messageId === null) return;
+  try {
+    // Today at the tap, not at the offer: a date row can gain or lose its year across New Year.
+    const changes = stale ? [] : correctionChanges(decided.saved, decided.extraction, todayToronto());
+    const html = stale ? `<h3>${esc(title)}</h3><p>${esc(CHANGED_SINCE)}</p>` : formatChanges(changes, title);
+    const plain = stale ? `${title}\n${CHANGED_SINCE}` : changesPreview(changes, title);
+    try {
+      await editRichMessage(botToken, chatId, messageId, html);
+    } catch (err) {
+      if (!refused(err)) throw err;
+      console.error("changes retitle refused", err);
+      await editMessageText(botToken, chatId, messageId, plain);
+    }
+  } catch (err) {
+    console.error("changes retitle error", err);
+  }
 }
 
 /**
@@ -1560,6 +1656,7 @@ async function handleCorrectionTap(
     }
     await answerCallbackQuery(botToken, cb.id, `Correction discarded: ${topicName(r.saved)} stays as saved.`);
     await retireCard(botToken, chatId, tapped);
+    await retitleChanges(botToken, chatId, r, NOT_APPLIED);
     return ok("ok");
   }
 
@@ -1572,9 +1669,10 @@ async function handleCorrectionTap(
     console.error("correction save error", err);
     if (err instanceof Error && /^correction (changes the kind|failed checks)/.test(err.message)) {
       // It fails the same on every tap: closed, so the owner replies again instead of tapping in a loop.
-      await discardCorrection(correctionId);
+      const closed = await discardCorrection(correctionId);
       await answerCallbackQuery(botToken, cb.id, CORRECTION_REFUSED);
       await retireCard(botToken, chatId, tapped);
+      if (!("handled" in closed)) await retitleChanges(botToken, chatId, closed, NOT_APPLIED);
       return ok("ok");
     }
     await answerCallbackQuery(botToken, cb.id, CORRECTION_SAVE_FAILED);
@@ -1582,9 +1680,10 @@ async function handleCorrectionTap(
   }
   if (r === "stale") {
     // Closed: left pending, it would be the base of the next reply and propose undoing the change made since.
-    await discardCorrection(correctionId);
+    const closed = await discardCorrection(correctionId);
     await answerCallbackQuery(botToken, cb.id, CORRECTION_STALE);
     await retireCard(botToken, chatId, tapped);
+    if (!("handled" in closed)) await retitleChanges(botToken, chatId, closed, NOT_APPLIED, true);
     return ok("ok");
   }
   if ("handled" in r) {
@@ -1601,9 +1700,10 @@ async function handleCorrectionTap(
       console.error("correction card edit error", err);
     }
   }
+  await retitleChanges(botToken, chatId, r, CHANGED);
   if (r.savedCardMessageId !== null) {
     const series = r.seriesName ? { name: r.seriesName, note: null } : undefined;
-    const html = formatCard(r.extraction, { ok: true, errors: [], warnings: [] }, todayToronto(), undefined, undefined, series, WRITE_HERE);
+    const html = formatCard(r.extraction, { ok: true, errors: [], warnings: [] }, todayToronto(), undefined, undefined, series);
     try {
       await editRichMessage(botToken, chatId, r.savedCardMessageId, html, savedCardKeyboard());
     } catch (err) {

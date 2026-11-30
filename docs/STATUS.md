@@ -2,7 +2,7 @@
 
 Living state of the project. Read this first; update it whenever work lands.
 
-**Last updated:** 2026-11-29
+**Last updated:** 2026-11-30
 **Current phase:** Phase 5 (Grafana) under way: D (This month) merged as #137 and applied 2026-11-09; feedback round 1 merged as #140 and applied 2026-11-10; round 2 (income in money, Trends dashboard, no time picker) merged as #141 and applied 2026-11-10; round 3 (unallocated cash, shorter tooltips, Trends grown to three panels) merged as #143 and applied 2026-11-10; round 4 (leaner cards, Trends at six panels) merged as #145 and applied 2026-11-10, waiting for the owner's look; the nightly now builds models on one thread (deadlock fix, DECISIONS 2026-11-15); round 5 (one income-and-buckets chart, per-bucket category tables, Ledger v1 with click-through) merged as #151 (`249efd3`) and applied 2026-11-15; round 6 (denser layouts, recurring, merchants, largest purchases, Ledger period) merged as #157 (`69d41fa`) and applied 2026-11-15; round 7 (design review fixes, weekday and pay-cycle views, recurring commitments, fuller Ledger; the Review dashboard is dropped) merged as #159 (`f6d49a6`) and applied 2026-11-16; round 8 (income line joined again, merchant and venue kept apart, Ledger periods and category table, plus three new dashboards: Tags and merchants, Income and financial future, Reliance on others) merged as #161, #162, #165, #166 (migration 0024, pushed, `dbt-nightly` dispatched and green), #167 and #168 (`6728598`) and applied 2026-11-16, waiting for the owner's look. **Owner step:** mark the support source in the database (`update income_sources set is_support = true where name = ...`); until then Reliance on others shows support as zero. **Next:** the owner's feedback on round 8. "Needs attention" is on hold until the owner rules (the recommendation is not to build it): on 2026-11-16 it would have listed nothing (nightly ledger health: no warnings, no future-dated entries), and of the 35 pairs the duplicate test first raised one was a real duplicate; the nightly ledger-health issue already covers it
 
 ## Phase progress
@@ -802,9 +802,9 @@ What changes for the owner:
   applies it in place (the transaction is locked before the correction); Discard
   keeps the saved purchase. A Confirm on a stale correction closes it. A change
   of kind is refused with a reply.
-- A card inside its own topic has only Confirm and Discard, plus the line
-  "Write here to change anything" (or "Write the date here to fix it" when the
-  date is missing, with only Discard). The series toggle stays. Cards outside a
+- A card inside its own topic has only Confirm and Discard (a card with no date
+  shows only Discard until the date is written). No line on the card says to
+  write there (card readability, below). The series toggle stays. Cards outside a
   topic keep today's keyboard, and the old `e:` and `f:` card buttons (and the
   waiting prompt's `k:`) still work.
 - A date written alone in the topic fixes the date without calling Gemini and
@@ -820,6 +820,36 @@ journeys and unit tests on this branch; no roadmap phase acceptance check is
 claimed here.
 
 Next: the opus-level review, then the migration push and merge.
+
+## Card readability (built 2026-11-30, not deployed)
+
+Branch `feat/card-readability`; the code deploys when the PR merges.
+Commits `32bfe00`, `b82e756`, `b0fe098`, `d4570bc`. **Migration 0029**
+(`20261130000029_correction_changes_message.sql`, a column remembering a
+correction's What's changing message) is applied to production before merge: the
+chief of staff runs `supabase db push --dry-run`, then `supabase db push`, so it
+is true once the PR is merged. The deployed Lambda names the column, so the push
+must come first. No infra, dbt or golden change.
+
+What changes for the owner:
+- Bucket reasons leave the item rows. They sit in one collapsed "Why these
+  buckets" block at the end of the card; one tap opens it. Plain-text fallback
+  cards keep their reason lines.
+- No card says "write here" any more (the line is gone, plain cards too).
+- A correction to a saved purchase sends What's changing as its own table
+  (Item | Field | Before | After), then the ordinary card of the corrected
+  purchase, with no "Correcting the saved purchase" header. On Confirm or
+  Discard the table is retitled; a stale correction is retitled "Not applied"
+  and keeps its old rows.
+
+Variants taken, from the 2026-11-30 test-bot live checks (untracked note
+`docs/superpowers/research/2026-11-24-telegram-card-ux.md`, "Live results (card
+readability, 2026-11-30)"): HINT = none (an input-field placeholder beside an
+inline keyboard did not show on the phone); REASONS = collapsed block (Telegram
+rich HTML has no footnote syntax); the table keeps its headers (a small
+sideways scroll was judged acceptable). A retitle edit needs no `reply_markup`.
+
+Checked live on the test bot, by script: a rich edit that carries `<details>` is accepted. No owner step is outstanding.
 
 ## Gemini deadline (2026-11-27, merged as #198 `32722da`; the tap fix as #199 `e3df2bb`)
 
