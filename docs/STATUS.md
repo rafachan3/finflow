@@ -821,15 +821,16 @@ claimed here.
 
 Next: the opus-level review, then the migration push and merge.
 
-## Card readability (built 2026-11-30, not deployed)
+## Card readability (merged as #205 `087541b` and deployed 2026-11-30)
 
-Branch `feat/card-readability`; the code deploys when the PR merges.
-Commits `32bfe00`, `b82e756`, `b0fe098`, `d4570bc`. **Migration 0029**
+Merged as #205 (`087541b`) on 2026-11-30, after all five checks went green
+(unit, integration, inventory, dbt, eval). Deploy ingest Lambda, Terraform and
+CI succeeded on `087541b` the same day. **Migration 0029**
 (`20261130000029_correction_changes_message.sql`, a column remembering a
-correction's What's changing message) is applied to production before merge: the
-chief of staff runs `supabase db push --dry-run`, then `supabase db push`, so it
-is true once the PR is merged. The deployed Lambda names the column, so the push
-must come first. No infra, dbt or golden change.
+correction's What's changing message) was applied to production before the merge:
+the dry run listed only 0029, and afterwards the remote database was up to date.
+No infra, dbt or golden change. **Not yet checked:** the new cards on the owner's
+phone after deploy.
 
 What changes for the owner:
 - Bucket reasons leave the item rows. They sit in one collapsed "Why these
