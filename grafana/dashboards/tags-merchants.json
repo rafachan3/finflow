@@ -160,13 +160,13 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "with m as (\n  select max(month_start) filter (where is_complete_month) as last,\n         max(month_start) filter (where not is_complete_month) as cur\n  from marts.fct_month_plan\n),\nnb as (\n  select count(*) as n from marts.fct_month_plan p cross join m\n  where p.month_start >= m.last - interval '3 months' and p.month_start < m.last\n),\nx as (\n  select u.tag as label, f.month_start, f.amount\n  from marts.fct_transactions f cross join lateral unnest(f.tags) as u (tag)\n  where f.type = 'expense' and f.is_self_funded\n)\nselect\n  x.label as \"Tag\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.cur), 0) as \"This month so far\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) as \"Last full month\",\n  coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0) as \"Mean of previous 3\",\n  case when (coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)) > 0 then '+$' when (coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)) < 0 then '−$' else '$' end || to_char(abs(round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)))), 'FM999999990') as \"Change\"\nfrom x cross join m cross join nb\nwhere x.month_start >= m.last - interval '3 months'\ngroup by x.label, nb.n\norder by 3 desc, 4 desc, 1"
+          "rawSql": "with m as (\n  select max(month_start) filter (where is_complete_month) as last,\n         max(month_start) filter (where not is_complete_month) as cur\n  from marts.fct_month_plan\n),\nnb as (\n  select count(*) as n from marts.fct_month_plan p cross join m\n  where p.month_start >= m.last - interval '3 months' and p.month_start < m.last\n),\nx as (\n  select u.tag as label, f.month_start, f.amount\n  from marts.fct_transactions f cross join lateral unnest(f.tags) as u (tag)\n  where f.type = 'expense' and f.is_self_funded\n)\nselect\n  x.label as \"Tag\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.cur), 0) as \"This month so far\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) as \"Last full month\",\n  coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0) as \"Mean of previous 3\",\n  case when round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)), 2) > 0 then '+$' when round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)), 2) < 0 then '−$' else '$' end || to_char(abs(round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)), 2)), 'FM999999990.00') as \"Change\"\nfrom x cross join m cross join nb\nwhere x.month_start >= m.last - interval '3 months'\ngroup by x.label, nb.n\norder by 3 desc, 4 desc, 1"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -336,7 +336,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -430,7 +430,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "color": {
             "mode": "fixed",
@@ -495,13 +495,13 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "with m as (\n  select max(month_start) filter (where is_complete_month) as last,\n         max(month_start) filter (where not is_complete_month) as cur\n  from marts.fct_month_plan\n),\nnb as (\n  select count(*) as n from marts.fct_month_plan p cross join m\n  where p.month_start >= m.last - interval '3 months' and p.month_start < m.last\n),\nx as (\n  select f.merchant_name as label, f.month_start, f.amount\n  from marts.fct_transactions f\n  where f.type = 'expense' and f.is_self_funded and f.merchant_name is not null\n)\nselect\n  x.label as \"Merchant\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.cur), 0) as \"This month so far\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) as \"Last full month\",\n  coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0) as \"Mean of previous 3\",\n  case when (coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)) > 0 then '+$' when (coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)) < 0 then '−$' else '$' end || to_char(abs(round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)))), 'FM999999990') as \"Change\"\nfrom x cross join m cross join nb\nwhere x.month_start >= m.last - interval '3 months'\ngroup by x.label, nb.n\norder by 3 desc, 4 desc, 1"
+          "rawSql": "with m as (\n  select max(month_start) filter (where is_complete_month) as last,\n         max(month_start) filter (where not is_complete_month) as cur\n  from marts.fct_month_plan\n),\nnb as (\n  select count(*) as n from marts.fct_month_plan p cross join m\n  where p.month_start >= m.last - interval '3 months' and p.month_start < m.last\n),\nx as (\n  select f.merchant_name as label, f.month_start, f.amount\n  from marts.fct_transactions f\n  where f.type = 'expense' and f.is_self_funded and f.merchant_name is not null\n)\nselect\n  x.label as \"Merchant\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.cur), 0) as \"This month so far\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) as \"Last full month\",\n  coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0) as \"Mean of previous 3\",\n  case when round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)), 2) > 0 then '+$' when round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)), 2) < 0 then '−$' else '$' end || to_char(abs(round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)), 2)), 'FM999999990.00') as \"Change\"\nfrom x cross join m cross join nb\nwhere x.month_start >= m.last - interval '3 months'\ngroup by x.label, nb.n\norder by 3 desc, 4 desc, 1"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -671,7 +671,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -765,7 +765,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "color": {
             "mode": "fixed",
@@ -830,13 +830,13 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "with m as (\n  select max(month_start) filter (where is_complete_month) as last,\n         max(month_start) filter (where not is_complete_month) as cur\n  from marts.fct_month_plan\n),\nnb as (\n  select count(*) as n from marts.fct_month_plan p cross join m\n  where p.month_start >= m.last - interval '3 months' and p.month_start < m.last\n),\nx as (\n  select f.channel_name as label, f.month_start, f.amount\n  from marts.fct_transactions f\n  where f.type = 'expense' and f.is_self_funded and f.channel_name is not null\n)\nselect\n  x.label as \"Channel\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.cur), 0) as \"This month so far\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) as \"Last full month\",\n  coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0) as \"Mean of previous 3\",\n  case when (coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)) > 0 then '+$' when (coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)) < 0 then '−$' else '$' end || to_char(abs(round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)))), 'FM999999990') as \"Change\"\nfrom x cross join m cross join nb\nwhere x.month_start >= m.last - interval '3 months'\ngroup by x.label, nb.n\norder by 3 desc, 4 desc, 1"
+          "rawSql": "with m as (\n  select max(month_start) filter (where is_complete_month) as last,\n         max(month_start) filter (where not is_complete_month) as cur\n  from marts.fct_month_plan\n),\nnb as (\n  select count(*) as n from marts.fct_month_plan p cross join m\n  where p.month_start >= m.last - interval '3 months' and p.month_start < m.last\n),\nx as (\n  select f.channel_name as label, f.month_start, f.amount\n  from marts.fct_transactions f\n  where f.type = 'expense' and f.is_self_funded and f.channel_name is not null\n)\nselect\n  x.label as \"Channel\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.cur), 0) as \"This month so far\",\n  coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) as \"Last full month\",\n  coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0) as \"Mean of previous 3\",\n  case when round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)), 2) > 0 then '+$' when round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)), 2) < 0 then '−$' else '$' end || to_char(abs(round((coalesce(sum(x.amount) filter (where x.month_start = m.last), 0) - coalesce(sum(x.amount) filter (where x.month_start < m.last), 0) / nullif(nb.n, 0)), 2)), 'FM999999990.00') as \"Change\"\nfrom x cross join m cross join nb\nwhere x.month_start >= m.last - interval '3 months'\ngroup by x.label, nb.n\norder by 3 desc, 4 desc, 1"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -1006,7 +1006,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -1100,7 +1100,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "color": {
             "mode": "fixed",

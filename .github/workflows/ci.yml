@@ -209,7 +209,7 @@ jobs:
       # Runs while the base fixture is loaded; later steps rebuild the ledger.
       - name: every Grafana dashboard query runs as finflow_analyst on the fixture, and no dashboard holds data or hosts
         run: python ../grafana/scripts/check_dashboards.py
-      - name: a dashboard with a bad column, a TestData data source, saved query data, a host or a project ref fails check_dashboards
+      - name: a dashboard with a bad column, a TestData data source, saved query data, a host, a project ref or a whole-dollar money field fails check_dashboards
         run: |
           broken=$(mktemp -d)
           python - "$broken" <<'EOF'
@@ -244,12 +244,31 @@ jobs:
           def project_ref(dash, panel):
               panel["description"] += " qwertyuiopasdfghjklz"
 
+          def whole_dollars(dash, panel):
+              panel["fieldConfig"]["defaults"]["decimals"] = 0
+
+          def whole_dollars_override(dash, panel):
+              largest = next(p for p in dash["panels"] if p["title"] == "Largest purchases this month")
+              amount = next(o for o in largest["fieldConfig"]["overrides"] if o["matcher"]["options"] == "Amount")
+              for prop in amount["properties"]:
+                  if prop["id"] == "decimals":
+                      prop["value"] = 0
+
+          def whole_dollar_text(dash, panel):
+              subcategories = next(p for p in dash["panels"] if p["title"] == "Wants by subcategory this month")
+              sql = subcategories["targets"][0]["rawSql"]
+              subcategories["targets"][0]["rawSql"] = sql.replace("'FM999999990.00'", "'FM999999990'")
+              assert subcategories["targets"][0]["rawSql"] != sql
+
           write("bad_column", bad_column)
           write("testdata", testdata)
           write("saved_data", saved_data)
           write("supabase_host", supabase_host)
           write("grafana_host", grafana_host)
           write("project_ref", project_ref)
+          write("whole_dollars", whole_dollars)
+          write("whole_dollars_override", whole_dollars_override)
+          write("whole_dollar_text", whole_dollar_text)
           EOF
           expect_failure() {
             if python ../grafana/scripts/check_dashboards.py "$broken/$1.json" > out.txt; then
@@ -265,6 +284,9 @@ jobs:
           expect_failure supabase_host "names a Grafana Cloud or Supabase host"
           expect_failure grafana_host "names a Grafana Cloud or Supabase host"
           expect_failure project_ref "holds a string shaped like a Supabase project ref"
+          expect_failure whole_dollars "panel 'Where wants went this month' shows dollars without decimals 2 by default"
+          expect_failure whole_dollars_override "panel 'Largest purchases this month' shows dollars without decimals 2 for 'Amount'"
+          expect_failure whole_dollar_text "panel 'Wants by subcategory this month' builds dollar text without cents"
       # The throwaway Postgres has no anon role, so the guard passes there by
       # finding nothing; this proves it bites as finflow_dbt, as on production.
       - name: a grant to anon fails data_api_roles_reach_nothing, and nothing else

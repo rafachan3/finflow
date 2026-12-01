@@ -169,7 +169,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "No full month before this one",
           "color": {
             "mode": "fixed",
@@ -226,7 +226,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "No baseline yet",
           "color": {
             "mode": "thresholds"
@@ -295,7 +295,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "No baseline yet",
           "color": {
             "mode": "thresholds"
@@ -364,7 +364,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "color": {
             "mode": "thresholds"
           },
@@ -534,18 +534,6 @@
                 ]
               }
             ]
-          },
-          {
-            "matcher": {
-              "id": "byName",
-              "options": "So far"
-            },
-            "properties": [
-              {
-                "id": "decimals",
-                "value": 0
-              }
-            ]
           }
         ]
       },
@@ -587,7 +575,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -711,7 +699,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "color": {
             "mode": "fixed",
             "fixedColor": "text"
@@ -767,7 +755,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "custom": {
             "drawStyle": "line",
@@ -858,6 +846,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           }
@@ -907,7 +899,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "custom": {
             "drawStyle": "line",
@@ -973,6 +965,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           }
@@ -1022,7 +1018,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "custom": {
             "fillOpacity": 100,
@@ -1152,13 +1148,13 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "select\n  category_name as \"Category\",\n  subcategory_name as \"Subcategory\",\n  spend as \"This month\",\n  spend_to_date_avg_3m as \"Usual by this day\",\n  case when (spend - spend_to_date_avg_3m) > 0 then '+$' when (spend - spend_to_date_avg_3m) < 0 then '−$' else '$' end || to_char(abs(round((spend - spend_to_date_avg_3m))), 'FM999999990') as \"Change\"\nfrom marts.fct_subcategory_month\nwhere month_start = '${month}' and bucket = 'wants'\n  and (spend <> 0 or coalesce(spend_to_date_avg_3m, 0) <> 0)\norder by spend desc, 4 desc nulls last, 1, 2\nlimit 8"
+          "rawSql": "select\n  category_name as \"Category\",\n  subcategory_name as \"Subcategory\",\n  spend as \"This month\",\n  spend_to_date_avg_3m as \"Usual by this day\",\n  case when round((spend - spend_to_date_avg_3m), 2) > 0 then '+$' when round((spend - spend_to_date_avg_3m), 2) < 0 then '−$' else '$' end || to_char(abs(round((spend - spend_to_date_avg_3m), 2)), 'FM999999990.00') as \"Change\"\nfrom marts.fct_subcategory_month\nwhere month_start = '${month}' and bucket = 'wants'\n  and (spend <> 0 or coalesce(spend_to_date_avg_3m, 0) <> 0)\norder by spend desc, 4 desc nulls last, 1, 2\nlimit 8"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",

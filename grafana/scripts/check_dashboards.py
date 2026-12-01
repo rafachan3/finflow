@@ -8,7 +8,9 @@ all problems reported together, exit 1 if any:
 1. Structure: the JSON parses; uid, title and the `finflow` tag are set;
    every panel, target and query variable uses the `finflow-marts` data
    source; no Grafana time macro (`$__...`), so the SQL runs after plain
-   variable substitution.
+   variable substitution; every field in dollars (unit `prefix:$`, in the
+   defaults or an override) has decimals 2, and a dollar text column built
+   in SQL formats cents (`FM999999990.00`).
 2. Privacy (the repo is public): no saved query results (`snapshotData`,
    `rawFrameContent`, `frames`, `dataFrames`), no TestData data source, no
    Grafana Cloud or Supabase host, nothing shaped like a Supabase project ref.
@@ -179,6 +181,31 @@ def privacy(name, raw, dash):
         problems.append(f"{name}: names a Grafana Cloud or Supabase host")
     if PROJECT_REF.search(raw):
         problems.append(f"{name}: holds a string shaped like a Supabase project ref")
+    return problems
+
+
+def money_format(name, dash):
+    """Dollar amounts show cents (DECISIONS 2026-12-01): a field whose effective unit is
+    prefix:$ has decimals 2, and a money text column does not format whole dollars."""
+    problems = []
+    for p in panels(dash):
+        label = f"{name}: panel {p.get('title', '')!r}"
+        config = p.get("fieldConfig", {})
+        defaults = config.get("defaults", {})
+        if defaults.get("unit") == "prefix:$" and defaults.get("decimals") != 2:
+            problems.append(f"{label} shows dollars without decimals 2 by default")
+        for o in config.get("overrides", []):
+            props = {x["id"]: x["value"] for x in o.get("properties", [])}
+            unit = props.get("unit", defaults.get("unit"))
+            decimals = props.get("decimals", defaults.get("decimals"))
+            if unit == "prefix:$" and decimals != 2:
+                problems.append(f"{label} shows dollars without decimals 2 for {o['matcher']['options']!r}")
+        for t in p.get("targets", []):
+            sql = t.get("rawSql", "")
+            # A signed or plain dollar text ('+$', '−$', '$') built with to_char.
+            if re.search(r"'[+−]?\$'", sql) and any(
+                    not f.endswith(".00") for f in re.findall(r"'(FM[0-9G,D.]*)'", sql)):
+                problems.append(f"{label} builds dollar text without cents (to_char format must end in .00)")
     return problems
 
 
@@ -367,7 +394,7 @@ def main(paths):
             problems.append(f"{f.name}: not JSON: {err}")
             continue
         found, queries = structure(f.name, dash)
-        problems += privacy(f.name, raw, dash) + found
+        problems += privacy(f.name, raw, dash) + money_format(f.name, dash) + found
         loaded.append((f.name, dash, queries))
     if loaded:
         db = connect()

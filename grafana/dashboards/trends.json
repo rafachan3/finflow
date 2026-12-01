@@ -85,7 +85,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "custom": {
             "drawStyle": "bars",
             "barAlignment": 0,
@@ -323,7 +323,7 @@
               },
               {
                 "id": "decimals",
-                "value": 0
+                "value": 2
               }
             ]
           },
@@ -543,7 +543,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "custom": {
             "fillOpacity": 100,
@@ -625,13 +625,13 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "select\n  c.category_name as \"Category\",\n  initcap(c.bucket) as \"Bucket\",\n  sum(c.spend) as \"Last full month\",\n  sum(c.spend_avg_3m) as \"Mean of previous 3\",\n  case when (sum(c.spend) - sum(c.spend_avg_3m)) > 0 then '+$' when (sum(c.spend) - sum(c.spend_avg_3m)) < 0 then '−$' else '$' end || to_char(abs(round((sum(c.spend) - sum(c.spend_avg_3m)))), 'FM999999990') as \"Change\"\nfrom marts.fct_subcategory_month c\nwhere c.month_start = (select max(month_start) from marts.fct_month_plan where is_complete_month)\n  and c.baseline_months > 0\ngroup by c.bucket, c.category_name\nhaving sum(c.spend) - sum(c.spend_avg_3m) <> 0\norder by abs(sum(c.spend) - sum(c.spend_avg_3m)) desc\nlimit 10"
+          "rawSql": "select\n  c.category_name as \"Category\",\n  initcap(c.bucket) as \"Bucket\",\n  sum(c.spend) as \"Last full month\",\n  sum(c.spend_avg_3m) as \"Mean of previous 3\",\n  case when round((sum(c.spend) - sum(c.spend_avg_3m)), 2) > 0 then '+$' when round((sum(c.spend) - sum(c.spend_avg_3m)), 2) < 0 then '−$' else '$' end || to_char(abs(round((sum(c.spend) - sum(c.spend_avg_3m)), 2)), 'FM999999990.00') as \"Change\"\nfrom marts.fct_subcategory_month c\nwhere c.month_start = (select max(month_start) from marts.fct_month_plan where is_complete_month)\n  and c.baseline_months > 0\ngroup by c.bucket, c.category_name\nhaving sum(c.spend) - sum(c.spend_avg_3m) <> 0\norder by abs(sum(c.spend) - sum(c.spend_avg_3m)) desc\nlimit 10"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -803,13 +803,13 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "select\n  c.category_name as \"Category\", c.subcategory_name as \"Subcategory\",\n  initcap(c.bucket) as \"Bucket\",\n  sum(c.spend) as \"Last full month\",\n  sum(c.spend_avg_3m) as \"Mean of previous 3\",\n  case when (sum(c.spend) - sum(c.spend_avg_3m)) > 0 then '+$' when (sum(c.spend) - sum(c.spend_avg_3m)) < 0 then '−$' else '$' end || to_char(abs(round((sum(c.spend) - sum(c.spend_avg_3m)))), 'FM999999990') as \"Change\"\nfrom marts.fct_subcategory_month c\nwhere c.month_start = (select max(month_start) from marts.fct_month_plan where is_complete_month)\n  and c.baseline_months > 0\ngroup by c.bucket, c.category_name, c.subcategory_name\nhaving sum(c.spend) - sum(c.spend_avg_3m) <> 0\norder by abs(sum(c.spend) - sum(c.spend_avg_3m)) desc\nlimit 10"
+          "rawSql": "select\n  c.category_name as \"Category\", c.subcategory_name as \"Subcategory\",\n  initcap(c.bucket) as \"Bucket\",\n  sum(c.spend) as \"Last full month\",\n  sum(c.spend_avg_3m) as \"Mean of previous 3\",\n  case when round((sum(c.spend) - sum(c.spend_avg_3m)), 2) > 0 then '+$' when round((sum(c.spend) - sum(c.spend_avg_3m)), 2) < 0 then '−$' else '$' end || to_char(abs(round((sum(c.spend) - sum(c.spend_avg_3m)), 2)), 'FM999999990.00') as \"Change\"\nfrom marts.fct_subcategory_month c\nwhere c.month_start = (select max(month_start) from marts.fct_month_plan where is_complete_month)\n  and c.baseline_months > 0\ngroup by c.bucket, c.category_name, c.subcategory_name\nhaving sum(c.spend) - sum(c.spend_avg_3m) <> 0\norder by abs(sum(c.spend) - sum(c.spend_avg_3m)) desc\nlimit 10"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -1022,7 +1022,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "min": 0,
           "fieldMinMax": true,
@@ -1169,7 +1169,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "min": 0,
           "fieldMinMax": true,
@@ -1293,7 +1293,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -1341,6 +1341,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               },
               {
                 "id": "custom.width",
@@ -1424,7 +1428,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -1456,6 +1460,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               },
               {
                 "id": "custom.width",
@@ -1527,7 +1535,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -1642,7 +1650,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "color": {
             "mode": "fixed",
@@ -1704,7 +1712,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "color": {
             "mode": "fixed",
@@ -1725,6 +1733,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           }
@@ -1779,7 +1791,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "color": {
             "mode": "fixed",

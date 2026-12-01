@@ -421,13 +421,13 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "with r as (select * from (\n  select d0, d1, lo, cur,\n    (extract(year from age(date_trunc('month', d1 - 1), date_trunc('month', d0))) * 12\n      + extract(month from age(date_trunc('month', d1 - 1), date_trunc('month', d0))) + 1)::int as n\n  from (\n    select greatest(a, lo) as d0, greatest(least(b, hi), greatest(a, lo) + 1) as d1, lo, cur\n    from (\n      select m.lo, m.hi, m.cur,\n        case '${span}'\n          when '0' then s.m\n          when '3' then (s.m - interval '3 months')::date\n          when '6' then (s.m - interval '6 months')::date\n          when '12' then (s.m - interval '12 months')::date\n          when 'r12' then (s.m - interval '11 months')::date\n          when 'year' then date_trunc('year', s.m)::date\n          when 'custom' then case when ${from:sqlstring} ~ '^\\d{4}-\\d{2}-\\d{2}$' then to_date(${from:sqlstring}, 'YYYY-MM-DD') else m.lo end\n          else m.lo\n        end as a,\n        case '${span}'\n          when '0' then (s.m + interval '1 month')::date\n          when '3' then s.m\n          when '6' then s.m\n          when '12' then s.m\n          when 'r12' then (s.m + interval '1 month')::date\n          when 'year' then (date_trunc('year', s.m) + interval '1 year')::date\n          when 'custom' then case when ${to:sqlstring} ~ '^\\d{4}-\\d{2}-\\d{2}$' then to_date(${to:sqlstring}, 'YYYY-MM-DD') + 1 else m.hi end\n          else m.hi\n        end as b\n      from (select to_date('${month}', 'YYYY-MM-DD') as m) s\n      cross join (\n        select min(month_start) as lo, (max(month_start) + interval '1 month')::date as hi,\n               max(month_start) filter (where not is_complete_month) as cur\n        from marts.fct_month_plan\n      ) m\n    ) x\n  ) y\n) r0),\ns as (\n  select f.category_name, sum(f.amount) as spent, count(*) as line_items\n  from marts.fct_transactions f cross join r\n  where f.type = 'expense'\n    and f.occurred_on >= r.d0 and f.occurred_on < r.d1\n  and ('${bucket}' = 'all' or initcap(f.bucket) = '${bucket}')\n  and (${category:sqlstring} = 'all' or f.category_name = ${category:sqlstring})\n  and ('${paid}' = 'all' or f.is_self_funded = ('${paid}' = 'own'))\n  and (${tag:sqlstring} = 'all' or ${tag:sqlstring} = any(f.tags))\n  and (${merchant:sqlstring} = 'all' or f.merchant_name = ${merchant:sqlstring})\n  and (${venue:sqlstring} = 'all' or coalesce(f.venue_name, 'No venue') = ${venue:sqlstring})\n  and (${channel:sqlstring} = 'all' or coalesce(f.channel_name, 'Bought directly') = ${channel:sqlstring})\n  and (${q:sqlstring} = '' or concat_ws(' ', f.item_description, f.description, f.merchant_name, f.venue_name, f.notes, f.item_note) ilike '%' || ${q:sqlstring} || '%')\n  group by f.category_name\n),\nb as (\n  select f.category_name, sum(f.amount) / 3 as per_month\n  from marts.fct_transactions f cross join r\n  where f.type = 'expense'\n    and f.occurred_on >= r.d0 - interval '3 months' and f.occurred_on < r.d0\n  and ('${bucket}' = 'all' or initcap(f.bucket) = '${bucket}')\n  and (${category:sqlstring} = 'all' or f.category_name = ${category:sqlstring})\n  and ('${paid}' = 'all' or f.is_self_funded = ('${paid}' = 'own'))\n  and (${tag:sqlstring} = 'all' or ${tag:sqlstring} = any(f.tags))\n  and (${merchant:sqlstring} = 'all' or f.merchant_name = ${merchant:sqlstring})\n  and (${venue:sqlstring} = 'all' or coalesce(f.venue_name, 'No venue') = ${venue:sqlstring})\n  and (${channel:sqlstring} = 'all' or coalesce(f.channel_name, 'Bought directly') = ${channel:sqlstring})\n  and (${q:sqlstring} = '' or concat_ws(' ', f.item_description, f.description, f.merchant_name, f.venue_name, f.notes, f.item_note) ilike '%' || ${q:sqlstring} || '%')\n  group by f.category_name\n)\nselect\n  s.category_name as \"Category\",\n  s.spent as \"Spent\",\n  s.spent / r.n as \"Per month\",\n  s.line_items as \"Line items\",\n  s.spent / sum(s.spent) over () as \"Share\",\n  case when r.d0 = date_trunc('month', r.d0) and r.d1 = date_trunc('month', r.d1)\n        and r.d1 <= coalesce(r.cur, r.d1) and r.d0 - interval '3 months' >= r.lo\n       then case when (s.spent / r.n - coalesce(b.per_month, 0)) > 0 then '+$' when (s.spent / r.n - coalesce(b.per_month, 0)) < 0 then '−$' else '$' end || to_char(abs(round((s.spent / r.n - coalesce(b.per_month, 0)))), 'FM999999990') end as \"Change\"\nfrom s cross join r\nleft join b on b.category_name = s.category_name\norder by s.spent desc, 1"
+          "rawSql": "with r as (select * from (\n  select d0, d1, lo, cur,\n    (extract(year from age(date_trunc('month', d1 - 1), date_trunc('month', d0))) * 12\n      + extract(month from age(date_trunc('month', d1 - 1), date_trunc('month', d0))) + 1)::int as n\n  from (\n    select greatest(a, lo) as d0, greatest(least(b, hi), greatest(a, lo) + 1) as d1, lo, cur\n    from (\n      select m.lo, m.hi, m.cur,\n        case '${span}'\n          when '0' then s.m\n          when '3' then (s.m - interval '3 months')::date\n          when '6' then (s.m - interval '6 months')::date\n          when '12' then (s.m - interval '12 months')::date\n          when 'r12' then (s.m - interval '11 months')::date\n          when 'year' then date_trunc('year', s.m)::date\n          when 'custom' then case when ${from:sqlstring} ~ '^\\d{4}-\\d{2}-\\d{2}$' then to_date(${from:sqlstring}, 'YYYY-MM-DD') else m.lo end\n          else m.lo\n        end as a,\n        case '${span}'\n          when '0' then (s.m + interval '1 month')::date\n          when '3' then s.m\n          when '6' then s.m\n          when '12' then s.m\n          when 'r12' then (s.m + interval '1 month')::date\n          when 'year' then (date_trunc('year', s.m) + interval '1 year')::date\n          when 'custom' then case when ${to:sqlstring} ~ '^\\d{4}-\\d{2}-\\d{2}$' then to_date(${to:sqlstring}, 'YYYY-MM-DD') + 1 else m.hi end\n          else m.hi\n        end as b\n      from (select to_date('${month}', 'YYYY-MM-DD') as m) s\n      cross join (\n        select min(month_start) as lo, (max(month_start) + interval '1 month')::date as hi,\n               max(month_start) filter (where not is_complete_month) as cur\n        from marts.fct_month_plan\n      ) m\n    ) x\n  ) y\n) r0),\ns as (\n  select f.category_name, sum(f.amount) as spent, count(*) as line_items\n  from marts.fct_transactions f cross join r\n  where f.type = 'expense'\n    and f.occurred_on >= r.d0 and f.occurred_on < r.d1\n  and ('${bucket}' = 'all' or initcap(f.bucket) = '${bucket}')\n  and (${category:sqlstring} = 'all' or f.category_name = ${category:sqlstring})\n  and ('${paid}' = 'all' or f.is_self_funded = ('${paid}' = 'own'))\n  and (${tag:sqlstring} = 'all' or ${tag:sqlstring} = any(f.tags))\n  and (${merchant:sqlstring} = 'all' or f.merchant_name = ${merchant:sqlstring})\n  and (${venue:sqlstring} = 'all' or coalesce(f.venue_name, 'No venue') = ${venue:sqlstring})\n  and (${channel:sqlstring} = 'all' or coalesce(f.channel_name, 'Bought directly') = ${channel:sqlstring})\n  and (${q:sqlstring} = '' or concat_ws(' ', f.item_description, f.description, f.merchant_name, f.venue_name, f.notes, f.item_note) ilike '%' || ${q:sqlstring} || '%')\n  group by f.category_name\n),\nb as (\n  select f.category_name, sum(f.amount) / 3 as per_month\n  from marts.fct_transactions f cross join r\n  where f.type = 'expense'\n    and f.occurred_on >= r.d0 - interval '3 months' and f.occurred_on < r.d0\n  and ('${bucket}' = 'all' or initcap(f.bucket) = '${bucket}')\n  and (${category:sqlstring} = 'all' or f.category_name = ${category:sqlstring})\n  and ('${paid}' = 'all' or f.is_self_funded = ('${paid}' = 'own'))\n  and (${tag:sqlstring} = 'all' or ${tag:sqlstring} = any(f.tags))\n  and (${merchant:sqlstring} = 'all' or f.merchant_name = ${merchant:sqlstring})\n  and (${venue:sqlstring} = 'all' or coalesce(f.venue_name, 'No venue') = ${venue:sqlstring})\n  and (${channel:sqlstring} = 'all' or coalesce(f.channel_name, 'Bought directly') = ${channel:sqlstring})\n  and (${q:sqlstring} = '' or concat_ws(' ', f.item_description, f.description, f.merchant_name, f.venue_name, f.notes, f.item_note) ilike '%' || ${q:sqlstring} || '%')\n  group by f.category_name\n)\nselect\n  s.category_name as \"Category\",\n  s.spent as \"Spent\",\n  s.spent / r.n as \"Per month\",\n  s.line_items as \"Line items\",\n  s.spent / sum(s.spent) over () as \"Share\",\n  case when r.d0 = date_trunc('month', r.d0) and r.d1 = date_trunc('month', r.d1)\n        and r.d1 <= coalesce(r.cur, r.d1) and r.d0 - interval '3 months' >= r.lo\n       then case when round((s.spent / r.n - coalesce(b.per_month, 0)), 2) > 0 then '+$' when round((s.spent / r.n - coalesce(b.per_month, 0)), 2) < 0 then '−$' else '$' end || to_char(abs(round((s.spent / r.n - coalesce(b.per_month, 0)), 2)), 'FM999999990.00') end as \"Change\"\nfrom s cross join r\nleft join b on b.category_name = s.category_name\norder by s.spent desc, 1"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -487,6 +487,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           },
@@ -607,13 +611,13 @@
           },
           "format": "table",
           "rawQuery": true,
-          "rawSql": "with r as (select * from (\n  select d0, d1, lo, cur,\n    (extract(year from age(date_trunc('month', d1 - 1), date_trunc('month', d0))) * 12\n      + extract(month from age(date_trunc('month', d1 - 1), date_trunc('month', d0))) + 1)::int as n\n  from (\n    select greatest(a, lo) as d0, greatest(least(b, hi), greatest(a, lo) + 1) as d1, lo, cur\n    from (\n      select m.lo, m.hi, m.cur,\n        case '${span}'\n          when '0' then s.m\n          when '3' then (s.m - interval '3 months')::date\n          when '6' then (s.m - interval '6 months')::date\n          when '12' then (s.m - interval '12 months')::date\n          when 'r12' then (s.m - interval '11 months')::date\n          when 'year' then date_trunc('year', s.m)::date\n          when 'custom' then case when ${from:sqlstring} ~ '^\\d{4}-\\d{2}-\\d{2}$' then to_date(${from:sqlstring}, 'YYYY-MM-DD') else m.lo end\n          else m.lo\n        end as a,\n        case '${span}'\n          when '0' then (s.m + interval '1 month')::date\n          when '3' then s.m\n          when '6' then s.m\n          when '12' then s.m\n          when 'r12' then (s.m + interval '1 month')::date\n          when 'year' then (date_trunc('year', s.m) + interval '1 year')::date\n          when 'custom' then case when ${to:sqlstring} ~ '^\\d{4}-\\d{2}-\\d{2}$' then to_date(${to:sqlstring}, 'YYYY-MM-DD') + 1 else m.hi end\n          else m.hi\n        end as b\n      from (select to_date('${month}', 'YYYY-MM-DD') as m) s\n      cross join (\n        select min(month_start) as lo, (max(month_start) + interval '1 month')::date as hi,\n               max(month_start) filter (where not is_complete_month) as cur\n        from marts.fct_month_plan\n      ) m\n    ) x\n  ) y\n) r0),\ns as (\n  select f.category_name, f.subcategory_name, sum(f.amount) as spent, count(*) as line_items\n  from marts.fct_transactions f cross join r\n  where f.type = 'expense'\n    and f.occurred_on >= r.d0 and f.occurred_on < r.d1\n  and ('${bucket}' = 'all' or initcap(f.bucket) = '${bucket}')\n  and (${category:sqlstring} = 'all' or f.category_name = ${category:sqlstring})\n  and ('${paid}' = 'all' or f.is_self_funded = ('${paid}' = 'own'))\n  and (${tag:sqlstring} = 'all' or ${tag:sqlstring} = any(f.tags))\n  and (${merchant:sqlstring} = 'all' or f.merchant_name = ${merchant:sqlstring})\n  and (${venue:sqlstring} = 'all' or coalesce(f.venue_name, 'No venue') = ${venue:sqlstring})\n  and (${channel:sqlstring} = 'all' or coalesce(f.channel_name, 'Bought directly') = ${channel:sqlstring})\n  and (${q:sqlstring} = '' or concat_ws(' ', f.item_description, f.description, f.merchant_name, f.venue_name, f.notes, f.item_note) ilike '%' || ${q:sqlstring} || '%')\n  group by f.category_name, f.subcategory_name\n),\nb as (\n  select f.category_name, f.subcategory_name, sum(f.amount) / 3 as per_month\n  from marts.fct_transactions f cross join r\n  where f.type = 'expense'\n    and f.occurred_on >= r.d0 - interval '3 months' and f.occurred_on < r.d0\n  and ('${bucket}' = 'all' or initcap(f.bucket) = '${bucket}')\n  and (${category:sqlstring} = 'all' or f.category_name = ${category:sqlstring})\n  and ('${paid}' = 'all' or f.is_self_funded = ('${paid}' = 'own'))\n  and (${tag:sqlstring} = 'all' or ${tag:sqlstring} = any(f.tags))\n  and (${merchant:sqlstring} = 'all' or f.merchant_name = ${merchant:sqlstring})\n  and (${venue:sqlstring} = 'all' or coalesce(f.venue_name, 'No venue') = ${venue:sqlstring})\n  and (${channel:sqlstring} = 'all' or coalesce(f.channel_name, 'Bought directly') = ${channel:sqlstring})\n  and (${q:sqlstring} = '' or concat_ws(' ', f.item_description, f.description, f.merchant_name, f.venue_name, f.notes, f.item_note) ilike '%' || ${q:sqlstring} || '%')\n  group by f.category_name, f.subcategory_name\n)\nselect\n  s.subcategory_name as \"Subcategory\", s.category_name as \"Category\",\n  s.spent as \"Spent\",\n  s.spent / r.n as \"Per month\",\n  s.line_items as \"Line items\",\n  s.spent / sum(s.spent) over () as \"Share\",\n  case when r.d0 = date_trunc('month', r.d0) and r.d1 = date_trunc('month', r.d1)\n        and r.d1 <= coalesce(r.cur, r.d1) and r.d0 - interval '3 months' >= r.lo\n       then case when (s.spent / r.n - coalesce(b.per_month, 0)) > 0 then '+$' when (s.spent / r.n - coalesce(b.per_month, 0)) < 0 then '−$' else '$' end || to_char(abs(round((s.spent / r.n - coalesce(b.per_month, 0)))), 'FM999999990') end as \"Change\"\nfrom s cross join r\nleft join b on b.category_name = s.category_name and b.subcategory_name = s.subcategory_name\norder by s.spent desc, 2, 1"
+          "rawSql": "with r as (select * from (\n  select d0, d1, lo, cur,\n    (extract(year from age(date_trunc('month', d1 - 1), date_trunc('month', d0))) * 12\n      + extract(month from age(date_trunc('month', d1 - 1), date_trunc('month', d0))) + 1)::int as n\n  from (\n    select greatest(a, lo) as d0, greatest(least(b, hi), greatest(a, lo) + 1) as d1, lo, cur\n    from (\n      select m.lo, m.hi, m.cur,\n        case '${span}'\n          when '0' then s.m\n          when '3' then (s.m - interval '3 months')::date\n          when '6' then (s.m - interval '6 months')::date\n          when '12' then (s.m - interval '12 months')::date\n          when 'r12' then (s.m - interval '11 months')::date\n          when 'year' then date_trunc('year', s.m)::date\n          when 'custom' then case when ${from:sqlstring} ~ '^\\d{4}-\\d{2}-\\d{2}$' then to_date(${from:sqlstring}, 'YYYY-MM-DD') else m.lo end\n          else m.lo\n        end as a,\n        case '${span}'\n          when '0' then (s.m + interval '1 month')::date\n          when '3' then s.m\n          when '6' then s.m\n          when '12' then s.m\n          when 'r12' then (s.m + interval '1 month')::date\n          when 'year' then (date_trunc('year', s.m) + interval '1 year')::date\n          when 'custom' then case when ${to:sqlstring} ~ '^\\d{4}-\\d{2}-\\d{2}$' then to_date(${to:sqlstring}, 'YYYY-MM-DD') + 1 else m.hi end\n          else m.hi\n        end as b\n      from (select to_date('${month}', 'YYYY-MM-DD') as m) s\n      cross join (\n        select min(month_start) as lo, (max(month_start) + interval '1 month')::date as hi,\n               max(month_start) filter (where not is_complete_month) as cur\n        from marts.fct_month_plan\n      ) m\n    ) x\n  ) y\n) r0),\ns as (\n  select f.category_name, f.subcategory_name, sum(f.amount) as spent, count(*) as line_items\n  from marts.fct_transactions f cross join r\n  where f.type = 'expense'\n    and f.occurred_on >= r.d0 and f.occurred_on < r.d1\n  and ('${bucket}' = 'all' or initcap(f.bucket) = '${bucket}')\n  and (${category:sqlstring} = 'all' or f.category_name = ${category:sqlstring})\n  and ('${paid}' = 'all' or f.is_self_funded = ('${paid}' = 'own'))\n  and (${tag:sqlstring} = 'all' or ${tag:sqlstring} = any(f.tags))\n  and (${merchant:sqlstring} = 'all' or f.merchant_name = ${merchant:sqlstring})\n  and (${venue:sqlstring} = 'all' or coalesce(f.venue_name, 'No venue') = ${venue:sqlstring})\n  and (${channel:sqlstring} = 'all' or coalesce(f.channel_name, 'Bought directly') = ${channel:sqlstring})\n  and (${q:sqlstring} = '' or concat_ws(' ', f.item_description, f.description, f.merchant_name, f.venue_name, f.notes, f.item_note) ilike '%' || ${q:sqlstring} || '%')\n  group by f.category_name, f.subcategory_name\n),\nb as (\n  select f.category_name, f.subcategory_name, sum(f.amount) / 3 as per_month\n  from marts.fct_transactions f cross join r\n  where f.type = 'expense'\n    and f.occurred_on >= r.d0 - interval '3 months' and f.occurred_on < r.d0\n  and ('${bucket}' = 'all' or initcap(f.bucket) = '${bucket}')\n  and (${category:sqlstring} = 'all' or f.category_name = ${category:sqlstring})\n  and ('${paid}' = 'all' or f.is_self_funded = ('${paid}' = 'own'))\n  and (${tag:sqlstring} = 'all' or ${tag:sqlstring} = any(f.tags))\n  and (${merchant:sqlstring} = 'all' or f.merchant_name = ${merchant:sqlstring})\n  and (${venue:sqlstring} = 'all' or coalesce(f.venue_name, 'No venue') = ${venue:sqlstring})\n  and (${channel:sqlstring} = 'all' or coalesce(f.channel_name, 'Bought directly') = ${channel:sqlstring})\n  and (${q:sqlstring} = '' or concat_ws(' ', f.item_description, f.description, f.merchant_name, f.venue_name, f.notes, f.item_note) ilike '%' || ${q:sqlstring} || '%')\n  group by f.category_name, f.subcategory_name\n)\nselect\n  s.subcategory_name as \"Subcategory\", s.category_name as \"Category\",\n  s.spent as \"Spent\",\n  s.spent / r.n as \"Per month\",\n  s.line_items as \"Line items\",\n  s.spent / sum(s.spent) over () as \"Share\",\n  case when r.d0 = date_trunc('month', r.d0) and r.d1 = date_trunc('month', r.d1)\n        and r.d1 <= coalesce(r.cur, r.d1) and r.d0 - interval '3 months' >= r.lo\n       then case when round((s.spent / r.n - coalesce(b.per_month, 0)), 2) > 0 then '+$' when round((s.spent / r.n - coalesce(b.per_month, 0)), 2) < 0 then '−$' else '$' end || to_char(abs(round((s.spent / r.n - coalesce(b.per_month, 0)), 2)), 'FM999999990.00') end as \"Change\"\nfrom s cross join r\nleft join b on b.category_name = s.category_name and b.subcategory_name = s.subcategory_name\norder by s.spent desc, 2, 1"
         }
       ],
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -685,6 +689,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           },
@@ -1006,7 +1014,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "min": 0,
           "color": {
             "mode": "fixed",
@@ -1068,7 +1076,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -1116,6 +1124,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           }
@@ -1159,7 +1171,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -1207,6 +1219,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           }
@@ -1250,7 +1266,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
@@ -1298,6 +1314,10 @@
               {
                 "id": "unit",
                 "value": "none"
+              },
+              {
+                "id": "decimals",
+                "value": 0
               }
             ]
           }
@@ -1341,7 +1361,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "prefix:$",
-          "decimals": 0,
+          "decimals": 2,
           "noValue": "–",
           "custom": {
             "align": "auto",
