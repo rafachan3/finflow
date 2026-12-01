@@ -4276,3 +4276,36 @@ replying to its card, used to start a new purchase. Now it corrects the open one
   sent**, so the topic keeps one live table.
 - **The table keeps its Item | Field | Before | After headers.** A small
   sideways scroll was judged acceptable; shorter headers looked too tight.
+
+## 2026-12-01: Dashboard dollar amounts show cents
+
+- **Every dollar amount on the six dashboards shows two decimals**: stats,
+  table cells, tooltips and bar value labels. Money is `numeric(12,2)`, and
+  the means computed in panel SQL (`/ 3`, `/ n`) had been rounded to whole
+  dollars on screen only. Panel defaults moved from `decimals 0` to 2.
+- **The 11 signed-text columns (Change, Spare, Without support) show cents
+  too**: `+$567.25`, `−$867.00`. They are built in SQL, so Grafana's
+  `decimals` cannot reach them; the format is now `FM999999990.00` over
+  `round(x, 2)`, still without a thousands separator, as before. The sign
+  follows the rounded value, so a change that rounds to zero reads `$0.00`,
+  never `+$0.00` or `−$0.00`. This supersedes the whole-dollar `"+$567"`
+  example in the 2026-11-16 "round 7" entry, which stays as written.
+- **Percentages and shares, counts, day numbers and dates are unchanged**:
+  `41%` stays whole, as do `Line items`, `Purchases`, `Months of 3`, the
+  `Day` axis and the `Day 15 of 31` status text. A panel default of 2 would
+  have turned them into `12.00` and `5.00`, so each of those fields now
+  carries an explicit `decimals 0` instead of inheriting the default.
+- **`check_dashboards.py` pins it**: a field whose effective unit is
+  `prefix:$` (default or override) needs decimals 2, and a dollar text
+  column needs a `.00` format; the `dbt` job proves each fails on a
+  broken copy. Before, no check read `unit` or `decimals`.
+- **Chart axes show cents too.** Grafana (13.3.1, checked on the fixture) has
+  no axis-only decimals: ticks, tooltips and bar labels share the field's
+  `decimals`. After seeing the render the owner chose cents everywhere, so
+  chart ticks read `$500.00` rather than keeping the values clean at the
+  cost of cents.
+
+**Ruled out:** two decimals on percentages and counts (`12.00` purchases,
+`5.00` as a day); `decimals` unset on chart fields (clean ticks, but bar
+labels lose cents on larger values, `$1356` for `$1355.89`); hiding the y
+axis; a thousands separator in the signed text (not there before).

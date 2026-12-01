@@ -2,7 +2,7 @@
 
 Living state of the project. Read this first; update it whenever work lands.
 
-**Last updated:** 2026-11-30
+**Last updated:** 2026-12-01
 **Current phase:** Phase 5 (Grafana) under way: D (This month) merged as #137 and applied 2026-11-09; feedback round 1 merged as #140 and applied 2026-11-10; round 2 (income in money, Trends dashboard, no time picker) merged as #141 and applied 2026-11-10; round 3 (unallocated cash, shorter tooltips, Trends grown to three panels) merged as #143 and applied 2026-11-10; round 4 (leaner cards, Trends at six panels) merged as #145 and applied 2026-11-10, waiting for the owner's look; the nightly now builds models on one thread (deadlock fix, DECISIONS 2026-11-15); round 5 (one income-and-buckets chart, per-bucket category tables, Ledger v1 with click-through) merged as #151 (`249efd3`) and applied 2026-11-15; round 6 (denser layouts, recurring, merchants, largest purchases, Ledger period) merged as #157 (`69d41fa`) and applied 2026-11-15; round 7 (design review fixes, weekday and pay-cycle views, recurring commitments, fuller Ledger; the Review dashboard is dropped) merged as #159 (`f6d49a6`) and applied 2026-11-16; round 8 (income line joined again, merchant and venue kept apart, Ledger periods and category table, plus three new dashboards: Tags and merchants, Income and financial future, Reliance on others) merged as #161, #162, #165, #166 (migration 0024, pushed, `dbt-nightly` dispatched and green), #167 and #168 (`6728598`) and applied 2026-11-16, waiting for the owner's look. **Owner step:** mark the support source in the database (`update income_sources set is_support = true where name = ...`); until then Reliance on others shows support as zero. **Next:** the owner's feedback on round 8. "Needs attention" is on hold until the owner rules (the recommendation is not to build it): on 2026-11-16 it would have listed nothing (nightly ledger health: no warnings, no future-dated entries), and of the 35 pairs the duplicate test first raised one was a real duplicate; the nightly ledger-health issue already covers it
 
 ## Phase progress
@@ -858,6 +858,22 @@ Fix for the 2026-11-26 queue stall: each Gemini attempt aborts before the
 Lambda's deadline, a hang fails over to Flash-Lite, and out of time the bot
 sends the overload reply with a 200 so Telegram stops redelivering. The
 Lambda timeout stays 60 s (DECISIONS.md 2026-11-27). No Terraform change.
+
+## Dashboard dollar amounts with cents (branch `feat/grafana-two-decimals`, not merged, not applied)
+
+All six dashboards show every dollar amount with two decimals; percentages,
+counts, day numbers and dates are unchanged (DECISIONS.md 2026-12-01). The 11
+signed-text columns (Change, Spare, Without support) now read `+$567.25`.
+`check_dashboards.py` fails a `prefix:$` field without decimals 2 and a dollar
+text column without cents, and the `dbt` job proves both on broken copies.
+Checked on the fixture: `make dashboards` clean, every dashboard rendered in a
+local Grafana 13.3.1, counts and the `Day` axis still whole numbers.
+
+Chart axis ticks read `$500.00`: Grafana has no axis-only decimals, and the
+owner chose cents on the axes after seeing the render.
+
+**After merge:** `terraform plan` should show 6 dashboards changing, then
+`terraform apply`.
 
 ## Next concrete step
 
