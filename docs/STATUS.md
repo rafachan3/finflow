@@ -859,7 +859,7 @@ Lambda's deadline, a hang fails over to Flash-Lite, and out of time the bot
 sends the overload reply with a 200 so Telegram stops redelivering. The
 Lambda timeout stays 60 s (DECISIONS.md 2026-11-27). No Terraform change.
 
-## Dashboard dollar amounts with cents (branch `feat/grafana-two-decimals`, not merged, not applied)
+## Dashboard dollar amounts with cents (merged as #208 `fbfe4f0` and applied 2026-12-01)
 
 All six dashboards show every dollar amount with two decimals; percentages,
 counts, day numbers and dates are unchanged (DECISIONS.md 2026-12-01). The 11
@@ -872,8 +872,10 @@ local Grafana 13.3.1, counts and the `Day` axis still whole numbers.
 Chart axis ticks read `$500.00`: Grafana has no axis-only decimals, and the
 owner chose cents on the axes after seeing the render.
 
-**After merge:** `terraform plan` should show 6 dashboards changing, then
-`terraform apply`.
+Merged as #208 (`fbfe4f0`) after all checks went green (unit, integration,
+inventory, dbt, eval, terraform). `terraform plan` showed 0 to add, 6 to
+change (the six dashboards), 0 to destroy; `apply` completed the same.
+**Not yet checked:** the owner's look at the live dashboards.
 
 ## Next concrete step
 
